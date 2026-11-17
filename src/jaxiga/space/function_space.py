@@ -1,24 +1,9 @@
 """FunctionSpace and DofMap.
 
-Setup stage builds all connectivity in NumPy; the resulting object is a pytree
-whose *leaves* are the float arrays that enter arithmetic (extraction
-operators, control points, weights) plus the integer index arrays.
-
-On staticness
--------------
-The architecture note wants index arrays to be static/aux pytree data. JAX
-rejects bare arrays there -- metadata must be hashable -- so connectivity is
-wrapped in :class:`StaticArray`, which supplies a content-based hash. That
-keeps it genuinely static: concrete even inside ``jit``, and part of the
-compilation cache key, which is what connectivity should be.
-
-This matters because since JAX 0.11 a ``jnp.asarray`` of a NumPy array inside
-a trace yields a *tracer*, so anything stored as a leaf becomes traced and can
-no longer be used for host-side indexing.
-
-Float arrays that enter arithmetic -- extraction operators, control points,
-weights, element boxes -- are ordinary leaves, which is what makes shape
-derivatives work.
+Setup builds connectivity in NumPy. :class:`StaticArray` stores index arrays
+as hashable pytree metadata so they remain available for host-side indexing
+under ``jit``. Extraction operators, control points, weights and element boxes
+are pytree leaves and can participate in shape derivatives.
 
 The padded-element contract
 ---------------------------

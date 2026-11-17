@@ -320,7 +320,6 @@ def write_gismo_xml(path, patches):
 # dispatch
 # --------------------------------------------------------------------------
 
-# Spec-named aliases (section 2.12 of the architecture guide).
 read_json = read_geomdl_json
 read_gismo = read_gismo_xml
 write_json = write_geomdl_json

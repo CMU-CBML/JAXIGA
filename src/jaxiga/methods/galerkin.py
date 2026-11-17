@@ -279,11 +279,18 @@ def solve_galerkin(
     initial_guess=None,
     quadrature=None,
     chunk=None,
-    **kwargs,
+    *,
+    implicit: bool = True,
+    **newton_options,
 ):
     """Solve a problem by the Galerkin method.
 
-    Returns the full (lifted) dof vector.
+    Nonlinear problems accept Newton options such as ``tol``, ``max_steps``
+    and ``line_search``. For linear problems, set the solver tolerance in
+    ``LinearOptions``. The ``implicit`` flag controls the nonlinear root
+    correction only. Linear solves have their own differentiation rule.
+
+    Returns the lifted dof vector, method context and solver diagnostics.
     """
     from jaxiga.solvers.newton import newton
     from jaxiga.forms.problem import Problem
@@ -293,6 +300,16 @@ def solve_galerkin(
             "Galerkin requires an energy density; define energy(), or use "
             "method='collocation' for a flux/mass-only problem"
         )
+
+    if problem.is_linear:
+        if initial_guess is not None:
+            raise TypeError("initial_guess is unsupported for linear Galerkin solves")
+        if newton_options:
+            names = ", ".join(sorted(newton_options))
+            raise TypeError(
+                f"unexpected option(s) for linear Galerkin solve: {names}. "
+                "Configure the linear solver with LinearOptions."
+            )
 
     # The context comes first: the default solver depends on how big the system
     # turns out to be, and building it does not depend on the solver.
@@ -350,7 +367,8 @@ def solve_galerkin(
                 else None
             ),
             lin_opts=linear,
-            **kwargs,
+            implicit=implicit,
+            **newton_options,
         )
         stats = {"method": "galerkin", **stats}
 

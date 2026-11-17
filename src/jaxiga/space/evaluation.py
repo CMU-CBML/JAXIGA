@@ -15,11 +15,8 @@ weights and extraction operators.
 
 Layout
 ------
-:class:`BasisData` keeps the element axis, ``(n_elems, n_q, ...)``, rather
-than the flat ``(n_pts, ...)`` of the architecture note. Assembly is
-element-wise -- it needs the grouping to form element matrices -- and a flat
-view is one reshape away, so keeping the structure avoids a scatter/gather
-round trip on the hot path.
+:class:`BasisData` groups quadrature points by element in arrays of shape
+``(n_elems, n_q, ...)`` so assembly can form local matrices directly.
 """
 
 from __future__ import annotations

@@ -311,7 +311,6 @@ def solve_collocation(
     tol: float = 1e-10,
     max_steps: int = 20,
     implicit: bool = True,
-    **kwargs,
 ):
     """Solve by collocation at Greville points.
 
@@ -332,6 +331,8 @@ def solve_collocation(
         )
     from jaxiga.solvers.diagnostics import warn_if_failed
 
+    if variant not in {"d2R", "autodiff"}:
+        raise ValueError(f"unknown collocation variant {variant!r}; expected 'd2R' or 'autodiff'")
     if system not in {"least_squares", "square"}:
         raise ValueError("system must be 'least_squares' or 'square'")
     linear = linear or LinearOptions()

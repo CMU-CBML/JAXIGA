@@ -248,8 +248,7 @@ def _reject_hierarchical(space, what):
     if getattr(space, "is_hierarchical", False):
         raise NotImplementedError(
             f"{what} is defined for a tensor-product basis; a hierarchical (THB) "
-            f"space has no such construction (see section 23.7 of the "
-            f"architecture guide)"
+            "space has no such construction"
         )
 
 

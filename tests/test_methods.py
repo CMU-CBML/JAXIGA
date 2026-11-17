@@ -39,6 +39,23 @@ def annulus_elasticity(deg=3, refine=1, pressure=10.0):
     )
 
 
+@pytest.mark.parametrize("method", ["galerkin", "collocation", "energy"])
+def test_solve_rejects_misspelled_method_option(method):
+    with pytest.raises(TypeError, match="max_stepz"):
+        jx.solve(poisson(refine=0), method=method, max_stepz=2)
+
+
+@pytest.mark.parametrize("option", [{"tol": 1e-9}, {"initial_guess": jnp.zeros(1)}])
+def test_linear_galerkin_rejects_inapplicable_options(option):
+    with pytest.raises(TypeError, match=next(iter(option))):
+        jx.solve(poisson(refine=0), **option)
+
+
+def test_collocation_rejects_unknown_variant():
+    with pytest.raises(ValueError, match="autodifff"):
+        jx.solve(poisson(refine=0), method="collocation", variant="autodifff")
+
+
 # -- optimizers ------------------------------------------------------------
 
 
@@ -79,7 +96,7 @@ def test_energy_matches_galerkin_scalar():
 
 
 def test_energy_matches_galerkin_vector():
-    """Section 10.3 of the architecture guide, on the quarter annulus."""
+    """Compare displacements on a pressurized quarter annulus."""
     problem = annulus_elasticity(deg=3, refine=1)
     params = {"E": 1e5, "nu": 0.3}
     g = jx.solve(problem, params=params)

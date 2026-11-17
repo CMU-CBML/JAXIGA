@@ -45,10 +45,7 @@ def quadrilateral(corners) -> Patch:
     ----------
     corners : (4, 2) array
         Corners **in counter-clockwise order** starting from the ``(u0, v0)``
-        corner, i.e. ``[(0,0), (1,0), (1,1), (0,1)]`` for the unit square. This
-        is the ordering used in the architecture guide's Poisson example, and
-        the natural way to describe a quadrilateral; it is reordered internally
-        into the tensor-product layout.
+        corner, i.e. ``[(0,0), (1,0), (1,1), (0,1)]`` for the unit square.
 
     Sides are labeled ``left``/``right``/``bottom``/``top``.
     """

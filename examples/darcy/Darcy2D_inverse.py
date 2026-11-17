@@ -6,14 +6,8 @@ the adjoint solve happens automatically inside `jax.grad`. Each gradient costs
 one forward solve plus one adjoint solve, independent of the number of
 parameters.
 
-Deviation from the architecture guide's sketch: it writes the permeability as
-`jnp.exp(jx.Solution(Vk, p["log_k"], None, None)(x))` inside the energy kernel.
-The kernel receives only `(grad_u, u, x, params)` -- no basis data -- so
-evaluating a spline coefficient field there would need a per-point geometry
-inversion at every quadrature point. Here the field is instead parametrized by
-smooth modes in x, which is differentiable, cheap, and exercises exactly the
-same capability: a gradient through the solve with respect to a field
-parameter.
+The energy kernel evaluates the permeability from smooth modes at the physical
+quadrature coordinates. This avoids inverting the geometry map at each point.
 """
 
 import jax

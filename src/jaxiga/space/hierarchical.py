@@ -1,12 +1,9 @@
 """Local refinement with truncated hierarchical B-splines (THB).
 
-Setup stage, pure NumPy/SciPy. The output is an ordinary
-:class:`~jaxiga.space.function_space.FunctionSpace`: everything downstream --
-evaluation, assembly, all three methods, ``Solution``, VTK -- consumes only the
-four-array contract ``(elem_dofs, extraction, cpts, wgts)``, and THB admits
-exactly that representation via multi-level Bezier extraction. Local refinement
-therefore lands as one new constructor plus the padding convention documented
-in :mod:`jaxiga.space.function_space`; no compute-path code changes.
+Refinement builds a :class:`~jaxiga.space.function_space.FunctionSpace` in
+NumPy/SciPy. Multi-level Bezier extraction lets Galerkin and energy methods
+use the same basis evaluator on the refined space. Collocation requires a
+tensor-product space.
 
 References
 ----------

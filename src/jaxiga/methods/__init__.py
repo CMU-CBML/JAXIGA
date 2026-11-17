@@ -5,7 +5,6 @@ from __future__ import annotations
 from jaxiga.solvers.linear import LinearOptions
 
 _IMPLEMENTED = {"galerkin", "energy", "collocation"}
-_PLANNED = set()
 
 
 def solve(
@@ -30,15 +29,16 @@ def solve(
         the collocation normal equations, and -- for every method -- by the
         adjoint solve that implicit differentiation performs.
     initial_guess : array, optional
-        Free-dof starting vector for nonlinear problems.
+        Starting vector on the free degrees of freedom for Newton, energy
+        minimization or collocation.
+    **method_opts
+        For nonlinear Galerkin solves, ``tol`` and ``max_steps`` control Newton
+        iteration. For linear Galerkin solves, configure the linear solver
+        with ``linear=LinearOptions(...)``. Collocation accepts the residual
+        variants ``"d2R"`` and ``"autodiff"`` via ``variant``.
     """
     from jaxiga.post.solution import Solution
 
-    if method in _PLANNED:
-        raise NotImplementedError(
-            f"method={method!r} is not implemented yet (phase 3); "
-            f"available now: {sorted(_IMPLEMENTED)}"
-        )
     if method not in _IMPLEMENTED:
         raise ValueError(f"unknown method {method!r}; expected one of {sorted(_IMPLEMENTED)}")
 

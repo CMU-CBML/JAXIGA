@@ -240,9 +240,7 @@ def test_shape_derivative_wrt_control_points():
     )
 
     def compliance(cpts):
-        # Build the problem once outside the trace and rebind the geometry, the
-        # pattern the architecture guide uses for shape derivatives: `where`
-        # predicates are resolved at construction and must stay concrete.
+        # Resolve boundary predicates before tracing, then vary the control points.
         problem = base.with_space(dataclasses.replace(V, cpts=cpts))
         return jnp.sum(jx.solve(problem, params={"a0": 1.0}).u ** 2)
 
