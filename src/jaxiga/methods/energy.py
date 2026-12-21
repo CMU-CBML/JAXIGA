@@ -16,7 +16,7 @@ import jax.numpy as jnp
 
 from jaxiga.methods._common import build_context, residual, total_energy
 from jaxiga.solvers.implicit import implicit_correction
-from jaxiga.solvers.linear import LinearOptions, sparse_solve
+from jaxiga.solvers.linear import LinearOptions, matrix_free_solve, sparse_solve
 from jaxiga.solvers.optimize import minimize
 
 
@@ -40,8 +40,21 @@ def solve_energy(
     differentiates with one adjoint solve against the energy Hessian --
     independent of how many L-BFGS steps were taken, and identical to the
     derivative the Galerkin path produces at the same point.
+
+    With ``implicit=True`` (the default) the returned value is the *corrected*
+    point ``u - A(u)^{-1} r(u)``. By default this assembles the tangent once.
+    An iterative solver with ``matrix_free=True`` uses residual Jacobian-vector
+    products for the correction and its adjoint. Jacobi preconditioning
+    still computes local element tangents. For a quadratic energy this is an exact
+    Newton step, so the returned coefficients equal the Galerkin solution up to
+    the linear-solver accuracy for *any* accepted minimiser: the corrected
+    result alone does not measure the accuracy of the optimizer.
+    ``stats["raw_grad_norm"]`` and
+    ``stats["steps"]`` describe the optimizer before the correction; pass
+    ``implicit=False`` to obtain the uncorrected, matrix-free minimiser
+    (without implicit sensitivities).
     """
-    from jaxiga.methods.galerkin import assemble_csr_values
+    from jaxiga.methods.galerkin import assemble_csr_values, tangent_diagonal, tangent_matvec
 
     linear = linear or LinearOptions()
     ctx = build_context(problem, params, quadrature)
@@ -61,12 +74,19 @@ def solve_energy(
 
     u_free = result.x
     if implicit:
+        def solve_tangent(uu, rhs):
+            if linear.matrix_free:
+                diagonal = (tangent_diagonal(ctx, params, uu)
+                            if linear.preconditioner == "jacobi" else None)
+                return matrix_free_solve(
+                    linear, tangent_matvec(ctx, params, uu), rhs, diagonal=diagonal
+                )
+            return sparse_solve(linear, ctx.assembly, assemble_csr_values(ctx, params, uu), rhs)
+
         u_free = implicit_correction(
             u_free,
             lambda uu: residual(uu, params, ctx),
-            lambda uu, rhs: sparse_solve(
-                linear, ctx.assembly, assemble_csr_values(ctx, params, uu), rhs
-            ),
+            solve_tangent,
             converged=result.converged,
         )
 
@@ -77,6 +97,11 @@ def solve_energy(
         "method": "energy",
         "optimizer": optimizer,
         "steps": result.steps,
+        "raw_grad_norm": result.grad_norm,
+        "minimizer_converged": result.converged,
+        # Whether the correction was actually applied: it is gated on the
+        # minimiser's convergence, so requesting it is not enough.
+        "implicit_correction": jnp.logical_and(bool(implicit), result.converged),
         "energy": value,
         "grad_norm": grad_norm,
         "residual": grad_norm,

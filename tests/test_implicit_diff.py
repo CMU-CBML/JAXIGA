@@ -97,6 +97,10 @@ def central_difference(fn, params, key, h=None):
 
 # -- the parameter contract, per method ------------------------------------
 
+# Stationarity tolerance of the nonlinear collocation cases; see the note in
+# CASES and paper/experiments/implicit_differentiation.py.
+COLLOCATION_TOL = 1e-8
+
 CASES = {
     "galerkin-linear": (poisson, {"a0": 1.3, "f": 2.0}, dict(), 1e-7),
     "galerkin-nonlinear": (
@@ -126,7 +130,9 @@ CASES = {
     "collocation-nonlinear": (
         overdetermined_collocation,
         {"k": 3.0, "f": 40.0, "g": 5.0},
-        dict(method="collocation", max_steps=40),
+        # 1e-10 is below the rounding floor of J^T F for this problem (about
+        # 1e-9); the paper experiment uses 1e-8 for the same reason.
+        dict(method="collocation", max_steps=40, tol=COLLOCATION_TOL),
         1e-6,
     ),
 }
@@ -136,6 +142,9 @@ CASES = {
 def test_gradient_matches_finite_differences(case):
     make, params, kwargs, rtol = CASES[case]
     problem = make()
+    # A sensitivity is only meaningful at a converged state.
+    status = jx.solve(problem, params=params, **kwargs).stats
+    assert bool(status.get("converged", True)), f"{case}: solve did not converge"
     loss = lambda p: jnp.sum(jx.solve(problem, params=p, **kwargs).u ** 2)  # noqa: E731
 
     grads = jax.grad(loss)(params)
@@ -192,7 +201,8 @@ def test_jit_of_solve_compiles(case):
 # -- shape derivatives on the nonlinear path -------------------------------
 
 
-def test_shape_derivative_through_a_nonlinear_solve():
+@pytest.mark.parametrize("objective", ["coefficient_norm", "compliance"])
+def test_shape_derivative_through_a_nonlinear_solve(objective):
     """Geometry gradients must reach through Newton, not only the linear path.
 
     This is what the ``implicit_correction`` formulation buys over a
@@ -208,7 +218,10 @@ def test_shape_derivative_through_a_nonlinear_solve():
 
     def loss(cpts):
         space = dataclasses.replace(V, cpts=cpts)
-        return jnp.sum(jx.solve(problem.with_space(space), params=params).u ** 2)
+        sol = jx.solve(problem.with_space(space), params=params)
+        if objective == "compliance":
+            return jx.external_work(sol)
+        return jnp.sum(sol.u ** 2)
 
     reset_solve_counter()
     g = jax.grad(loss)(V.cpts)
@@ -269,6 +282,28 @@ def test_implicit_correction_leaves_the_value_unchanged(kwargs):
     assert float(jnp.abs(with_it - without).max()) < 1e-11
 
 
+def test_energy_matrix_free_correction_and_adjoint(monkeypatch):
+    from jaxiga.methods import _common, galerkin
+
+    problem = poisson()
+    opts = LinearOptions(method="cg", matrix_free=True, tol=1e-13)
+
+    def objective(f, **kwargs):
+        sol = jx.solve(problem, params={"a0": 1.3, "f": f}, **kwargs)
+        return jnp.sum(sol.u**2)
+
+    reference = jax.value_and_grad(objective)(2.)
+
+    def no_assembly(*args, **kwargs):
+        pytest.fail("the matrix-free correction must not assemble the global tangent")
+
+    monkeypatch.setattr(_common, "_build_csr_pattern", no_assembly)
+    monkeypatch.setattr(galerkin, "assemble_csr_values", no_assembly)
+    energy = lambda f: objective(f, method="energy", linear=opts, tol=1e-8)
+    result = jax.jit(jax.value_and_grad(energy))(2.)
+    np.testing.assert_allclose(result, reference, rtol=1e-11)
+
+
 def test_matrix_free_nonlinear_gradient():
     """The matrix-free tangent must carry the adjoint too."""
     problem = hyperelastic(refine=1)
@@ -303,7 +338,9 @@ def test_overdetermined_nonlinear_collocation_has_a_nonzero_residual():
     """The premise of the test below; assert it rather than assume it."""
     problem = overdetermined_collocation()
     params = {"k": 3.0, "f": 40.0, "g": 5.0}
-    stats = jx.solve(problem, method="collocation", params=params, max_steps=40).stats
+    stats = jx.solve(problem, method="collocation", params=params, max_steps=40,
+                     tol=COLLOCATION_TOL).stats
+    assert bool(stats["converged"])
     assert int(stats["n_equations"]) > int(stats["n_free"])
     assert float(stats["residual"]) > 1.0
 
@@ -328,7 +365,9 @@ def test_collocation_implicit_jacobian_is_exact_not_gauss_newton():
 
     problem = overdetermined_collocation()
     params = {"k": 3.0, "f": 40.0, "g": 5.0}
-    sol = jx.solve(problem, method="collocation", params=params, max_steps=40)
+    sol = jx.solve(problem, method="collocation", params=params, max_steps=40,
+                   tol=COLLOCATION_TOL)
+    assert bool(sol.stats["converged"])
 
     ctx = build_context(problem, params)
     blocks = build_blocks(problem, params, ctx, None)
@@ -364,14 +403,29 @@ def test_nonlinear_collocation_gradient_beats_gauss_newton_accuracy():
     """
     problem = overdetermined_collocation()
     params = {"k": 3.0, "f": 40.0, "g": 5.0}
-    loss = lambda p: jnp.sum(  # noqa: E731
-        jx.solve(problem, method="collocation", params=p, max_steps=40).u ** 2
-    )
+    kw = dict(method="collocation", max_steps=40, tol=COLLOCATION_TOL)
+    assert bool(jx.solve(problem, params=params, **kw).stats["converged"])
+    loss = lambda p: jnp.sum(jx.solve(problem, params=p, **kw).u ** 2)  # noqa: E731
     grads = jax.grad(loss)(params)
     for key in params:
         fd = central_difference(loss, params, key)
         rel = abs(float(grads[key]) - fd) / abs(fd)
         assert rel < 1e-6, f"d/d{key}: {rel:.2e} -- Gauss-Newton territory"
+
+
+def test_collocation_reports_nonconvergence_below_the_rounding_floor():
+    """A tolerance below the rounding floor is reported, not hidden.
+
+    With 1e-10 the corrected state of this problem cannot meet the test, and
+    the solver must say so (status and warning) rather than return a state
+    that claims convergence.
+    """
+    problem = overdetermined_collocation()
+    with pytest.warns(RuntimeWarning, match="did not converge"):
+        st = jx.solve(problem, params={"k": 3.0, "f": 40.0, "g": 5.0},
+                      method="collocation", max_steps=40, tol=1e-10).stats
+    assert not bool(st["converged"])
+    assert bool(jnp.isfinite(st["grad_norm"]))
 
 
 # -- the public linear= option must reach every path ------------------------

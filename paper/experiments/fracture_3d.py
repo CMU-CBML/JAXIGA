@@ -18,13 +18,13 @@ from jaxiga.space.evaluation import evaluate
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from ._common import FIGURES, RESULTS, figure_data, run_example
+from ._common import FIGDATA, FIGURES, RESULTS, figure_data, run_example
 from ._fracture_common import _PLOT_DTYPE, _fracture_case, _run_fracture, _summary_only
 from ._plotting import box_slice_lines, slice_pointset
 
 
 def _fracture_3d_compute():
-    """The notched cube, its two-dimensional limits, and the solver comparison."""
+    """The notched block, its two-dimensional limits, and the solver comparison."""
     from jaxiga.solvers.phase_field import Material
 
     def cube(ell):
@@ -52,21 +52,23 @@ def _fracture_3d_compute():
         return c
 
     runs = {}
-    # The two-dimensional limits, scaled by the thickness, must bracket the cube.
+    # The two-dimensional limits, scaled by the thickness, must bracket the block.
     for plane in ("stress", "strain"):
         runs[f"plate_{plane}"] = _run_fracture(
             plate(1 / 16, plane), 8, 2, dilate=1.0, label=f"2D plane {plane} x 0.2")
     # Capture the mesh/crack panel from the coarser case to limit memory use
     # while showing how refinement follows the damage.
     runs["cube_16"] = _run_fracture(cube(1 / 16), 8, 2, dilate=1.0,
-                                    label="3D cube, l = 1/16", capture_final=True)
+                                    label="3D block, l = 1/16", capture_final=True)
     runs["cube_32"] = _run_fracture(cube(1 / 32), 8, 3, dilate=1.5,
-                                    label="3D cube, l = 1/32")
+                                    label="3D block, l = 1/32")
 
     THICK = 0.2
     for key in ("plate_stress", "plate_strain"):
         info, u, f, elems = runs[key]
-        runs[key] = (dict(info, peak_force=info["peak_force"] * THICK), u, f * THICK, elems)
+        force = f * THICK
+        runs[key] = (dict(info, peak_force=float(force.max()), final_force=float(force[-1])),
+                     u, force, elems)
 
     results = {k: _summary_only(v[0]) for k, v in runs.items()}
     results["peak_ratio_l16_to_l32"] = (
@@ -88,13 +90,33 @@ def _fracture_3d_compute():
 
 
 def fracture_3d():
-    """The notched cube, its two-dimensional limits, and the solver comparison."""
+    """The notched block, its two-dimensional limits, and the solver comparison."""
     print("[8] Phase-field fracture in three dimensions")
     record, arrays = figure_data("fracture_3d", _fracture_3d_compute)
+    # Earlier caches scaled the planar curves and peaks but left the endpoint
+    # in N/mm. The curves already include the thickness, so use them directly.
+    for key in ("plate_stress", "plate_strain"):
+        record["results"][key]["final_force"] = record["curves"][key]["f"][-1]
     RESULTS["fracture_3d"] = record["results"]
-    _cube3d_figure(record, arrays)
-    print(f"    two-dimensional limits bracket the cube: "
+    _cube3d_figure(record, *_damage_slice(arrays))
+    print(f"    two-dimensional limits bracket the block: "
           f"{record['results']['brackets']}")
+
+
+def _damage_slice(arrays):
+    """The damage slice for the right panel: l = 1/32 if available, else l = 1/16.
+
+    The finer computation is not captured here (to limit memory use), but
+    :mod:`fracture_3d_render` extracts the same slice from its VTK series of the
+    l = 1/32 run, so that all damage pictures of the figure show one computation.
+    """
+    path = os.path.join(FIGDATA, "fracture_3d_render.npz")
+    if os.path.exists(path):
+        with np.load(path) as fh:
+            if "slice_field" in fh.files:
+                return ({k: fh["slice_" + k] for k in ("field", "mesh", "extent", "cut")},
+                        "1/32")
+    return arrays, "1/16"
 
 
 def _cube3d_crack_panel_data(space_d, sol_d, box, n_slice=9, n_grid=200):
@@ -141,10 +163,10 @@ def _cube3d_crack_panel(ax, data):
     field = data["field"]
     G0, G1 = np.meshgrid(np.linspace(x0, x1, field.shape[0]),
                          np.linspace(y0, y1, field.shape[1]), indexing="ij")
-    sc = ax.pcolormesh(G0, G1, field, cmap="inferno",
+    sc = ax.pcolormesh(G0, G1, field, cmap="viridis",
                        vmin=0.0, vmax=1.0, shading="gouraud", rasterized=True)
-    ax.add_collection(LineCollection(list(data["mesh"]), lw=0.2,
-                                     colors="tab:cyan", alpha=0.5))
+    ax.add_collection(LineCollection(list(data["mesh"]), lw=0.15,
+                                     colors="white", alpha=0.45))
     ax.set_aspect("equal")
     ax.set_xlim(x0, x1)
     ax.set_ylim(y0, y1)
@@ -153,7 +175,8 @@ def _cube3d_crack_panel(ax, data):
     return sc
 
 
-def _cube3d_figure(record, arrays):
+def _cube3d_figure(record, arrays, ell="1/16"):
+    """Draw cube3d.pdf; ``arrays`` is the damage slice of the computation with ``ell``."""
     info_of, curve_of = record["results"], record["curves"]
 
     def curve(key):
@@ -162,45 +185,39 @@ def _cube3d_figure(record, arrays):
                 np.asarray(c["elems"]))
 
     def pretty(label):
-        return label.replace("l = ", r"$\ell$ = ").replace(" x ", r" $\times$ ")
+        # labels cached before the specimen was called a block read "3D cube"
+        return (label.replace("3D cube", "3D block").replace("l = ", r"$\ell$ = ")
+                .replace(" x ", r" $\times$ "))
 
     # Drawn narrower than before, so that the type is not scaled down as far
     # when the figure is set at the text width.
-    fig, ax = plt.subplots(1, 3, figsize=(9.6, 3.9))
+    fig, ax = plt.subplots(1, 2, figsize=(7.4, 3.9),
+                           gridspec_kw={"width_ratios": [1.15, 1]})
     for key, style, colour in [("plate_strain", "-", "0.45"),
                                ("plate_stress", "-", "0.72")]:
         info, u, f, _ = curve(key)
         ax[0].plot(u * 1e3, f, style, lw=1.1, color=colour,
                    label=f"{pretty(info['label'])}  (peak {f.max():.1f} N)")
+    # The element counts of the adaptive runs go in the legend.
     for key, colour, style in [("cube_16", "0.2", "--"), ("cube_32", "tab:purple", "-")]:
-        info, u, f, _ = curve(key)
+        info, u, f, elems = curve(key)
         ax[0].plot(u * 1e3, f, style, lw=1.7, color=colour,
-                   label=f"{pretty(info['label'])}  (peak {f.max():.1f} N)")
+                   label=f"{pretty(info['label'])}  (peak {f.max():.1f} N, "
+                         f"{elems[0]:,}$\\to${elems[-1]:,} el.)")
     ax[0].set_xlabel(r"prescribed displacement [$\mu$m]")
     ax[0].set_ylabel(r"reaction $F_z$ [N]")
-    ax[0].set_title(r"notched cube, $1\times0.2\times1$", fontsize=10)
+    ax[0].set_title(r"notched block, $1\times0.2\times1$", fontsize=10)
 
-    for key, colour in [("cube_16", "0.2"), ("cube_32", "tab:purple")]:
-        info, _, _, elems = curve(key)
-        ax[1].plot(np.arange(len(elems)), elems, lw=1.4, color=colour,
-                   label=f"{pretty(info['label'])}  ({elems[0]:,}$\\to${elems[-1]:,})")
-    ax[1].axhline(8 * 4 * 2 * 4 * 8 * 4, color="0.4", ls=":", lw=1.2,
-                  label=r"uniform at the same $h$ (8,192 el.)")
-    ax[1].set_yscale("log")
-    ax[1].set_xlabel("load increment")
-    ax[1].set_ylabel("elements")
-    ax[1].set_title("elements the solver carries", fontsize=10)
-    for a in ax[:2]:
-        a.grid(alpha=0.3, which="both"); a.tick_params(labelsize=9)
-        # below the axes: the curves fill both panels
-        a.legend(fontsize=8.5, loc="upper center", bbox_to_anchor=(0.5, -0.24),
+    ax[0].grid(alpha=0.3); ax[0].tick_params(labelsize=9)
+    # below the axes: the curves fill the panel
+    ax[0].legend(fontsize=8.5, loc="upper center", bbox_to_anchor=(0.5, -0.24),
                  frameon=False)
 
-    sc = _cube3d_crack_panel(ax[2], arrays)
-    ax[2].set_title(rf"damage + mesh, $y={float(arrays['cut']):.1f}$"
-                    rf" ($\ell=1/16$)", fontsize=10)
-    ax[2].tick_params(labelsize=9)
-    fig.colorbar(sc, ax=ax[2], shrink=0.9, label=r"damage $\phi$")
+    sc = _cube3d_crack_panel(ax[1], arrays)
+    ax[1].set_title(rf"damage + mesh, $y={float(arrays['cut']):.1f}$"
+                    rf" ($\ell={ell}$)", fontsize=10)
+    ax[1].tick_params(labelsize=9)
+    fig.colorbar(sc, ax=ax[1], shrink=0.9, label=r"damage $\phi$")
 
     fig.tight_layout()
     fig.savefig(os.path.join(FIGURES, "cube3d.pdf"))

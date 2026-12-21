@@ -33,10 +33,16 @@ base_problem = jx.Poisson(
 
 
 def compliance(cpts):
-    """A scalar objective depending on the geometry through the solve."""
+    """Compliance f^T u: the work of the source on the discrete solution.
+
+    ``jx.external_work`` integrates the load on the traced geometry, so the
+    gradient also contains the geometry dependence of the load vector. (A
+    coefficient norm such as ``jnp.sum(sol.u**2)`` would also differentiate,
+    but it depends on the basis and is not a physical quantity.)
+    """
     problem = base_problem.with_space(dataclasses.replace(V, cpts=cpts))
     sol = jx.solve(problem, params={"a0": 1.0})
-    return jnp.sum(sol.u**2)
+    return jx.external_work(sol)
 
 
 print(f"space: {V.summary()}")
@@ -59,13 +65,9 @@ for i in (5, 11, 17):
 
 # The same machinery differentiates material parameters.
 print("\nGradient with respect to the diffusion coefficient:")
-d_a0 = jax.grad(
-    lambda a0: jnp.sum(jx.solve(base_problem, params={"a0": a0}).u ** 2)
-)(1.0)
-fd_a0 = (
-    jnp.sum(jx.solve(base_problem, params={"a0": 1.0 + h}).u ** 2)
-    - jnp.sum(jx.solve(base_problem, params={"a0": 1.0 - h}).u ** 2)
-) / (2 * h)
+work = lambda a0: jx.external_work(jx.solve(base_problem, params={"a0": a0}))  # noqa: E731
+d_a0 = jax.grad(work)(1.0)
+fd_a0 = (work(1.0 + h) - work(1.0 - h)) / (2 * h)
 print(f"  adjoint {float(d_a0): .10e}   finite difference {float(fd_a0): .10e}")
 
 

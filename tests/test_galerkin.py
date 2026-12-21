@@ -183,15 +183,15 @@ def central_diff(f, x, i, h=1e-6):
 def test_gradient_wrt_material_parameters():
     problem, _, _ = build_plate(2, 1)
 
-    def compliance(theta):
+    def objective(theta):
         sol = jx.solve(problem, params={"E": theta[0], "nu": theta[1]})
         return jnp.sum(sol.u**2)
 
     theta = jnp.array([1e5, 0.3])
-    g = jax.grad(compliance)(theta)
+    g = jax.grad(objective)(theta)
 
     for i, h in ((0, 1.0), (1, 1e-6)):
-        fd = (compliance(theta.at[i].add(h)) - compliance(theta.at[i].add(-h))) / (2 * h)
+        fd = (objective(theta.at[i].add(h)) - objective(theta.at[i].add(-h))) / (2 * h)
         np.testing.assert_allclose(float(g[i]), float(fd), rtol=1e-5)
 
 
@@ -239,21 +239,21 @@ def test_shape_derivative_wrt_control_points():
         V, dirichlet=[jx.DirichletBC(0.0, where=ALL_BOUNDARY)], source=lambda x, p: 1.0
     )
 
-    def compliance(cpts):
+    def objective(cpts):
         # Resolve boundary predicates before tracing, then vary the control points.
         problem = base.with_space(dataclasses.replace(V, cpts=cpts))
         return jnp.sum(jx.solve(problem, params={"a0": 1.0}).u ** 2)
 
-    g = jax.grad(compliance)(V.cpts)
+    g = jax.grad(objective)(V.cpts)
     assert np.any(np.abs(np.asarray(g)) > 1e-12)
 
     flat = V.cpts.reshape(-1)
 
-    def flat_compliance(f):
-        return compliance(f.reshape(V.cpts.shape))
+    def flat_objective(f):
+        return objective(f.reshape(V.cpts.shape))
 
     for i in (5, 11):
-        fd = central_diff(flat_compliance, flat, i, h=1e-6)
+        fd = central_diff(flat_objective, flat, i, h=1e-6)
         np.testing.assert_allclose(
             float(np.asarray(g).reshape(-1)[i]), float(fd), rtol=1e-4, atol=1e-8
         )

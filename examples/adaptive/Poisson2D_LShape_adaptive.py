@@ -5,7 +5,8 @@ The classical benchmark for adaptivity: on
     Omega = (-1,1)^2 \\ ([0,1] x [-1,0])
 
 the harmonic function ``u = r^(2/3) sin(2 theta / 3)`` has an unbounded
-gradient at the re-entrant corner. It lies in ``H^(1+2/3)`` and no more, so
+gradient at the re-entrant corner. It lies in ``H^(1+2/3-epsilon)`` for every
+positive epsilon, so
 *uniform* refinement converges at ``N^(-1/3)`` in the energy norm no matter how
 high the degree -- the regularity, not the approximation power, is the
 bottleneck. Grading the mesh into the corner restores the optimal ``N^(-p/2)``.
@@ -14,8 +15,8 @@ The loop is solve -> estimate -> mark -> refine:
 
 * ``residual_indicator`` reuses the collocation strong-residual machinery, so
   no new mathematics is involved;
-* ``dorfler_mark`` selects the fewest elements carrying a given share of the
-  estimated error;
+* ``dorfler_mark`` selects elements carrying half of the squared indicator
+  and includes ties at the cutoff within a relative tolerance of 1e-6;
 * ``refine_elements`` bisects them, mirrors the marking across patch
   interfaces, and closes the mesh for class-2 admissibility.
 
@@ -23,12 +24,11 @@ Refinement changes array shapes, so this is an ordinary Python loop --
 ``jax.grad`` does not flow across cycles, though every individual adapted space
 differentiates exactly as a tensor-product one does.
 
-A caveat this example is deliberately built to expose: the residual estimator
-sees the PDE residual, *not* the error in the Dirichlet data, which this
-package interpolates at boundary control points. On a coarse outer boundary
-that interpolation error is a floor the loop cannot descend below, and at
-``p = 3`` it is reached almost immediately. Starting from a mesh that already
-resolves the boundary data removes it -- see the two starting meshes below.
+The volume residual omits interface jumps and boundary errors. As in the
+paper, both degrees start on the same coarse mesh and use the boundary L2
+projection. The interpolation controls in paper.experiments.adaptive_lshape
+show why this matters for cubic splines. Slopes over this finite range can
+be steeper than the asymptotic rates.
 """
 
 import time
@@ -74,16 +74,17 @@ def make_problem(V):
     return jx.Poisson(
         V,
         dirichlet=[
-            jx.DirichletBC(lambda x, p: exact(x), where=lambda X: np.ones(len(X), bool))
+            jx.DirichletBC(lambda x, p: exact(x), where=lambda X: np.ones(len(X), bool),
+                           projection="l2")
         ],
     )
 
 
 def energy_norm(sol):
-    return jx.errornorm(sol, exact, "H1", exact_grad=exact_grad)
+    return jx.errornorm(sol, exact, "H1_semi", exact_grad=exact_grad)
 
 
-def slope(hist, key="H1", window=8):
+def slope(hist, key="H1_semi", window=8):
     """Least-squares rate over the last few cycles.
 
     Dorfler marking refines in bursts, so the error falls in steps rather than
@@ -103,13 +104,13 @@ def uniform_study(degree, levels):
     for n in levels:
         V = jx.FunctionSpace(lshape(degree, n))
         sol = jx.solve(make_problem(V), params={"a0": 1.0})
-        out.append({"n_dofs": V.n_dofs, "n_elems": V.n_elems, "H1": energy_norm(sol)})
+        out.append({"n_dofs": V.n_dofs, "n_elems": V.n_elems, "H1_semi": energy_norm(sol)})
     return out
 
 
 PARAMS = {"a0": 1.0}
 
-for degree, start, n_cycles in ((2, 1, 16), (3, 3, 12)):
+for degree, start, n_cycles, n_uniform in ((2, 1, 16, 5), (3, 1, 16, 4)):
     print(f"\n{'=' * 74}\ndegree {degree}, optimal energy-norm slope {-degree / 2:.2f}")
     print("=" * 74)
 
@@ -129,7 +130,7 @@ for degree, start, n_cycles in ((2, 1, 16), (3, 3, 12)):
     print(f"\n  adaptive (start: uniform refine({start}))")
     print("     dofs   elems      eta         energy-norm error")
     for h in hist:
-        print(f"  {h['n_dofs']:7d} {h['n_elems']:7d}   {h['eta']:.4e}   {h['H1']:.4e}")
+        print(f"  {h['n_dofs']:7d} {h['n_elems']:7d}   {h['eta']:.4e}   {h['H1_semi']:.4e}")
     s = slope(hist)
     print(
         f"  slope {s:+.3f} vs optimal {-degree / 2:+.3f} "
@@ -138,11 +139,11 @@ for degree, start, n_cycles in ((2, 1, 16), (3, 3, 12)):
         f"n_local_max {V.n_local} (tensor-product {V.n_bernstein}), {elapsed:.0f}s"
     )
 
-    uni = uniform_study(degree, range(start, start + 4))
+    uni = uniform_study(degree, range(start, start + n_uniform))
     print("\n  uniform")
     print("     dofs   elems   energy-norm error")
     for h in uni:
-        print(f"  {h['n_dofs']:7d} {h['n_elems']:7d}   {h['H1']:.4e}")
+        print(f"  {h['n_dofs']:7d} {h['n_elems']:7d}   {h['H1_semi']:.4e}")
     # The uniform rate is fitted over the last three meshes only: the first is
     # pre-asymptotic, and including it biases the estimate away from -1/3.
     print(f"  slope {slope(uni, window=3):+.3f}  "
@@ -150,10 +151,9 @@ for degree, start, n_cycles in ((2, 1, 16), (3, 3, 12)):
 
     best_uniform = uni[-1]
     print(
-        f"\n  at the end: adaptive {hist[-1]['H1']:.3e} with {hist[-1]['n_dofs']} dofs "
-        f"vs uniform {best_uniform['H1']:.3e} with {best_uniform['n_dofs']} dofs "
-        f"-> {best_uniform['H1'] / hist[-1]['H1']:.1f}x less error on "
-        f"{best_uniform['n_dofs'] / hist[-1]['n_dofs']:.1f}x fewer dofs"
+        f"\n  at the end: adaptive {hist[-1]['H1_semi']:.3e} with {hist[-1]['n_dofs']} dofs "
+        f"vs uniform {best_uniform['H1_semi']:.3e} with {best_uniform['n_dofs']} dofs "
+        f"-> uniform/adaptive error ratio {best_uniform['H1_semi'] / hist[-1]['H1_semi']:.1f}"
     )
 
     sol.to_vtk(f"lshape_adaptive_p{degree}", n=4)

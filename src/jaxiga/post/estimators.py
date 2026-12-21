@@ -30,6 +30,54 @@ from jaxiga.space.function_space import pad_coeffs
 from jaxiga.space.hierarchical import dorfler_mark, refine_elements
 
 
+class _HistoryEntry(dict):
+    """One ``adapt`` history record, keeping the former gradient key readable.
+
+    Before this change the gradient error was stored under ``"H1"``, and
+    ``errornorm(..., "H1")`` then returned the gradient seminorm. It is now
+    stored under ``"H1_semi"``, since ``"H1"`` denotes the full norm. During
+    the deprecation period, ``entry["H1"]``, ``entry.get("H1")`` and
+    ``"H1" in entry`` behave as before, returning (or finding) the seminorm,
+    and the two lookups issue a ``DeprecationWarning``. The alias is not a
+    stored key: it does not appear in ``keys()``, iteration or ``len``.
+    """
+
+    _ALIAS = {"H1": "H1_semi"}
+
+    def _warn(self):
+        import warnings
+
+        warnings.warn(
+            'adapt history key "H1" is deprecated: it holds the gradient '
+            'seminorm, now stored as "H1_semi" ("H1" is the full norm in '
+            "errornorm)",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+
+    def __missing__(self, key):
+        target = self._ALIAS.get(key)
+        if target is not None and dict.__contains__(self, target):
+            self._warn()
+            return dict.__getitem__(self, target)
+        raise KeyError(key)
+
+    def get(self, key, default=None):
+        if dict.__contains__(self, key):
+            return dict.__getitem__(self, key)
+        target = self._ALIAS.get(key)
+        if target is not None and dict.__contains__(self, target):
+            self._warn()
+            return dict.__getitem__(self, target)
+        return default
+
+    def __contains__(self, key):
+        if dict.__contains__(self, key):
+            return True
+        target = self._ALIAS.get(key)
+        return target is not None and dict.__contains__(self, target)
+
+
 def residual_indicator(sol, params=None, quad: int | None = None) -> np.ndarray:
     """Per-element explicit residual indicators ``eta_e``.
 
@@ -126,7 +174,12 @@ def adapt(
     -------
     sol, space, history
         ``history`` is a list of dicts with ``n_dofs``, ``n_elems``, ``eta``
-        and, when an exact solution was supplied, ``L2`` and ``H1``.
+        and, when an exact solution was supplied, the relative ``L2`` error and
+        the relative ``H1_semi`` error (gradient seminorm).
+
+        Migration: the gradient error was stored under ``"H1"`` before. That key is
+        still readable, with a ``DeprecationWarning``, and returns the same
+        seminorm value.
 
     Notes
     -----
@@ -159,19 +212,19 @@ def adapt(
         sol = _solve(problem, params=params, **(solve_kwargs or {}))
         eta = residual_indicator(sol, params)
 
-        entry = {
+        entry = _HistoryEntry({
             "cycle": cycle,
             "n_dofs": space.n_dofs,
             "n_elems": space.n_elems,
             "eta": float(np.sqrt(np.sum(eta**2))),
-        }
+        })
         if exact is not None:
             entry["L2"] = errornorm(sol, exact, "L2")
             if exact_grad is not None:
-                entry["H1"] = errornorm(sol, exact, "H1", exact_grad=exact_grad)
+                entry["H1_semi"] = errornorm(sol, exact, "H1_semi", exact_grad=exact_grad)
         history.append(entry)
         if verbose:
-            extra = "".join(f"  {k}={entry[k]:.4e}" for k in ("L2", "H1") if k in entry)
+            extra = "".join(f"  {k}={entry[k]:.4e}" for k in ("L2", "H1_semi") if k in entry)
             print(
                 f"  cycle {cycle}: {entry['n_dofs']:6d} dofs, "
                 f"{entry['n_elems']:6d} elems, eta={entry['eta']:.4e}{extra}"

@@ -48,7 +48,7 @@ def capabilities():
     # -- chunked assembly -------------------------------------------------
     ch = jx.solve(problem, params={"a0": 1.0},
                   linear=LinearOptions(method="dense"), chunk=8)
-    rows.append((r"chunked vs eager assembly (8 elements/chunk)",
+    rows.append((r"chunked vs full assembly (8 elements/chunk)",
                  f"{float(jnp.abs(ch.u - ref.u).max()):.1e}", "absolute"))
 
     # -- batched solves ---------------------------------------------------
@@ -58,7 +58,7 @@ def capabilities():
     thetas = jnp.linspace(0.5, 4.0, 8)
     loop = jnp.stack([f(a) for a in thetas])
     batch = jax.vmap(f)(thetas)
-    rows.append((r"batched (\texttt{vmap}) vs looped solves, 8 parameters",
+    rows.append((r"batched (\texttt{vmap}) vs looped solutions, 8 parameters",
                  f"{float(jnp.abs(batch - loop).max()):.1e}", "absolute"))
 
     # -- dynamics ---------------------------------------------------------
@@ -82,7 +82,7 @@ def capabilities():
                                  linear=LinearOptions(method="dense"))
     en = dynamics.energy(idx, kdat, mdat, U, W)
     drift = float(jnp.abs(en - en[0]).max() / en[0])
-    rows.append((r"Newmark energy drift, 1000 steps ($\beta=\tfrac14$, $\gamma=\tfrac12$)",
+    rows.append((r"Newmark energy drift, 1,000 steps ($\beta=\tfrac14$, $\gamma=\tfrac12$)",
                  f"{drift:.1e}", "relative"))
 
     for label, value, _ in rows:
@@ -93,7 +93,7 @@ def capabilities():
     for label, value, measure in rows:
         lines.append(f"{label} & {value} & {measure} \\\\")
     lines += [r"\hline", r"\end{tabular}"]
-    write_table("capabilities", "\n".join(lines))
+    write_table("capabilities", "\n".join(lines) + "\n")
 
     RESULTS["matrix_free_matvec"] = mf_matvec
     RESULTS["newmark_energy_drift"] = drift

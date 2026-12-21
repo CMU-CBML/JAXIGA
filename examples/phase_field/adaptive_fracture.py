@@ -457,7 +457,8 @@ class Frames:
     def _finish(self, fig, step):
         import matplotlib.pyplot as plt
 
-        fig.suptitle(f"step {step.index}:  $u$ = {step.load * 1e3:.4f} mm,"
+        # Lengths are in mm, so the prescribed displacement times 1e3 is in um.
+        fig.suptitle(rf"step {step.index}:  $u$ = {step.load * 1e3:.3f} $\mu$m,"
                      f"  $F$ = {step.force:.1f} N", fontsize=10)
         path = os.path.join(self.outdir, f"frame_{len(self.paths):05d}.png")
         fig.savefig(path, dpi=self.dpi)

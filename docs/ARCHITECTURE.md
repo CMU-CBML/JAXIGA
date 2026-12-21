@@ -44,9 +44,10 @@ VTK packages are optional dependencies.
 `src/jaxiga/examples/` contains small learning examples bundled with the
 package. `examples/` contains larger applications using the current API.
 `paper/experiments/` contains the paper studies, with shared helpers and the
-`paper/generate_results.py` driver. The manuscript and saved simulation outputs
-are excluded; see [the study guide](../paper/README.md) for recomputation and
-external benchmark environments.
+`paper/generate_results.py` driver. The plate benchmark includes the measured
+CPU/GPU sweeps and the external solver records. The manuscript is maintained
+separately. See [the study guide](../paper/README.md) for cache handling,
+recomputation and external benchmark environments.
 
 Tests check exact geometry, invariance under refinement, SciPy B-spline
 references, analytical solutions, convergence, partition-of-unity identities,

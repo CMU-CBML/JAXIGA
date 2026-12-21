@@ -1131,8 +1131,17 @@ def _initial_elem_keys(space, patches):
     return keys
 
 
-def dorfler_mark(eta, frac: float = 0.3) -> np.ndarray:
-    """Dorfler (bulk) marking: the fewest elements carrying ``frac`` of ``eta^2``.
+def dorfler_mark(eta, frac: float = 0.3, tie_rtol: float = 1e-6) -> np.ndarray:
+    """Dorfler (bulk) marking: the fewest elements carrying ``frac`` of ``eta^2``,
+    extended to all elements tied with the last one.
+
+    The elements are taken in decreasing order of ``eta^2`` until ``frac`` of
+    the total is reached. Every element whose ``eta^2`` lies within the
+    relative tolerance ``tie_rtol`` of the smallest value taken is marked as
+    well. Without this, a group of equal indicators, e.g. on symmetric
+    elements, would be split at a point fixed by rounding and by the sort,
+    which can differ between devices and refine a symmetric mesh
+    asymmetrically.
 
     Parameters
     ----------
@@ -1140,14 +1149,26 @@ def dorfler_mark(eta, frac: float = 0.3) -> np.ndarray:
         Per-element error indicators.
     frac : float
         Fraction of the total squared indicator the marked set must reach.
+    tie_rtol : float
+        Relative tolerance on ``eta^2`` within which indicators count as tied
+        with the cutoff. ``0`` marks exact ties only.
     """
     eta = np.asarray(eta, dtype=float).reshape(-1)
     if not 0.0 < frac <= 1.0:
         raise ValueError(f"frac must lie in (0, 1], got {frac}")
-    order = np.argsort(eta**2)[::-1]
-    cumulative = np.cumsum(eta[order] ** 2)
-    total = cumulative[-1] if cumulative.size else 0.0
-    if total <= 0.0:
+    if not 0.0 <= tie_rtol < 1.0:
+        raise ValueError(f"tie_rtol must lie in [0, 1), got {tie_rtol}")
+    if not np.all(np.isfinite(eta)):
+        raise ValueError("error indicators must be finite")
+    # Scaling by the largest magnitude preserves the bulk fraction and ties
+    # while avoiding overflow or underflow when squaring the indicators.
+    scale = np.max(np.abs(eta), initial=0.0)
+    if scale == 0.0:
         return np.zeros(0, dtype=int)
+    eta2 = (eta / scale)**2
+    order = np.argsort(eta2)[::-1]
+    cumulative = np.cumsum(eta2[order])
+    total = cumulative[-1]
     n = int(np.searchsorted(cumulative, frac * total) + 1)
-    return np.sort(order[:n])
+    cutoff = eta2[order[min(n, eta2.size) - 1]]
+    return np.flatnonzero(eta2 >= cutoff * (1.0 - tie_rtol))

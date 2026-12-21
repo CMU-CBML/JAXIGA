@@ -82,6 +82,7 @@ from paper.experiments.fracture_3d import (
     _fracture_3d_compute,
     fracture_3d,
 )
+from paper.experiments.fracture_3d_render import fracture_3d_render
 from paper.experiments.full_waveform_inversion import (
     FWI_CKPT,
     FWI_DT,
@@ -167,6 +168,7 @@ EXAMPLES = (
     "phase_field",
     "adaptive_fracture",
     "fracture_3d",
+    "fracture_3d_render",
     "linear_solver_3d",
     "adaptive_lshape",
     "kirchhoff_plate",

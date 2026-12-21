@@ -375,6 +375,53 @@ def energy_of_dofs(u, params, ctx: MethodContext):
     return energy
 
 
+def external_work(u, params, ctx: MethodContext):
+    """Work of the prescribed loads on a full dof vector ``u``.
+
+    ``sum_q w_q f(x_q) . u_h(x_q) + sum_b sum_q w_bq t(x_bq) . u_h(x_bq)``,
+    evaluated with the quadrature of the (traced) geometry, so its derivative
+    with respect to control points includes the geometry dependence of the
+    load vector. For fixed loads and homogeneous Dirichlet data this is the
+    compliance ``f^T u`` of the discrete solution.
+    """
+    problem = ctx.problem
+    vec = problem.space.vec
+    u_pad = pad_coeffs(u, vec)
+    work = 0.0
+    if problem.source is not None:
+        values, elem_axes, point_axes = split_point_fields(params)
+
+        def source_work(basis, u_local, vals):
+            u_q = jnp.einsum("eqn,enc->eqc", basis.R, u_local)
+            f = jax.vmap(
+                jax.vmap(problem.source, in_axes=(0, point_axes)), in_axes=(0, elem_axes)
+            )(basis.x, vals)
+            return jnp.sum(basis.w * jnp.sum(f.reshape(u_q.shape) * u_q, axis=-1))
+
+        if ctx.chunked:
+            # Chunk by chunk with the basis recomputed, as in the assembly, so
+            # postprocessing keeps the memory limit of a chunked solve.
+            for (lo, hi), ps_chunk in _chunk_pointsets(ctx.interior):
+                dofs = np.asarray(ctx.space.elem_dofs)[np.asarray(ps_chunk.elems)]
+                u_local = u_pad[expand_dofs_traced(dofs, vec)].reshape(
+                    len(dofs), ctx.space.n_local, vec
+                )
+                vals = _slice_point_fields(params, values, lo, hi)
+                work = work + chunk_body(ctx, ps_chunk, order=1)(source_work)(u_local, vals)
+        else:
+            interior = ctx.interior
+            u_local = u_pad[expand_dofs_traced(interior.dofs, vec)].reshape(
+                interior.n_elems, interior.n_local, vec
+            )
+            work = work + source_work(interior, u_local, values)
+    for bc, basis in ctx.neumann:
+        bu = u_pad[expand_dofs_traced(basis.dofs, vec)].reshape(
+            basis.n_elems, basis.n_local, vec
+        )
+        work = work + neumann_work(bu, basis, bc, params)
+    return work
+
+
 def _chunk_pointsets(chunked):
     """``((lo, hi), PointSet)`` for each chunk of a :class:`ChunkedBasis`."""
     from jaxiga.space.pointset import slice_elements

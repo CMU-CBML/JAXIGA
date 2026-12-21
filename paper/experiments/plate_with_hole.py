@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 import jax
@@ -20,6 +21,7 @@ import numpy as np
 
 import jaxiga as jx
 from jaxiga.methods._common import build_context
+from jaxiga.post.norms import default_error_quadrature
 from jaxiga.space import pointset as P
 from jaxiga.space.evaluation import evaluate
 
@@ -27,6 +29,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from ._common import FIGURES, HERE, RESULTS, run_example
+from ..plate_records import validate_machine, validate_reference
 from ._plotting import element_triangulation, mesh_lines
 
 
@@ -104,7 +107,9 @@ def plate_problem(V, rad=1.0):
     This is a pure Neumann problem, so the three rigid-body modes have to be
     removed. The diagonal cut puts no control point where the axes meet the
     hole, so instead the analytical displacement is prescribed at two of the
-    hole corners. Three conditions on a three-dimensional null space shift the
+    hole corners, (-a, a) and (a, a) with a = 1/sqrt(2): both components at
+    (-a, a) and the vertical component at (a, a). (The FEniCSx and JAX-FEM
+    references instead set u_y = 0 at (+-1, 0) and u_x = 0 at (0, +-1).) Three conditions on a three-dimensional null space shift the
     discrete solution by a rigid motion and change nothing else, so the stress
     field is untouched and the displacement is anchored to the exact solution.
     """
@@ -142,14 +147,16 @@ def plate_l2_error(sol, exact_disp):
     This is a pure Neumann problem, so the displacement is defined only up to a
     rigid motion and any $L^2$ error has to say which one it means. Removing
     the rigid motion that best fits the error picks the gauge that minimises
-    it, and makes the number independent of how the three modes were pinned:
-    on a layout where both are expressible, the symmetric point constraints
-    used by the finite element references and a three-corner anchoring give
-    errors differing by a factor of five raw, and identical to five digits once
-    the gauge is fixed. The symmetric anchoring already realises this gauge, so
-    the value stays directly comparable to the reference codes.
+    it, and makes the number independent of how the three modes were pinned.
+    For the pins used here the raw error would be 1.05 to 6.3 times larger
+    on the meshes of the paper's figure.
+
+    The FEniCSx and JAX-FEM references report the raw difference (``l2``),
+    with their own symmetric pins; it exceeds their aligned error
+    (``l2_aligned``) by at most 8%, and by at most 1.5% from 8,448 unknowns
+    on. See ``plate_gauge_check.json``.
     """
-    basis = evaluate(sol.space, P.gauss(sol.space))
+    basis = evaluate(sol.space, P.gauss(sol.space, default_error_quadrature(sol.space)))
     x, w = np.asarray(basis.x), np.asarray(basis.w)
     u_ex = exact_disp(x.reshape(-1, 2)).reshape(*x.shape[:-1], 2)
     err = np.asarray(sol.at(basis=basis)) - u_ex
@@ -189,7 +196,7 @@ def strain_energies(sol, exact_stress):
     """
     from jaxiga.forms import materials
 
-    basis = evaluate(sol.space, P.gauss(sol.space))
+    basis = evaluate(sol.space, P.gauss(sol.space, default_error_quadrature(sol.space)))
     C = sol.problem.C(sol.params)
     Cinv = jnp.linalg.inv(C)
     eps = jax.vmap(jax.vmap(materials.strain_voigt))(sol.grad(basis=basis))
@@ -204,6 +211,28 @@ def strain_energies(sol, exact_stress):
     return float(discrete), float(exact)
 
 
+def _read_reference(path, code):
+    with open(path) as fh:
+        data = json.load(fh)
+    if code == "FEniCSx":
+        validate_reference(data, code, "mumps", factor="reuse")
+        if not data.get("reference") or not data.get("probe_points"):
+            raise ValueError("the plate comparison requires the FEniCSx probe reference")
+    else:
+        validate_reference(data, code, "jax", backend="gpu")
+    return data
+
+
+def _regenerate_reference(path, code, exe, driver, env=None):
+    """Keep the supplied measurement if the fresh run fails or uses the wrong protocol."""
+    with tempfile.TemporaryDirectory(dir=HERE) as folder:
+        candidate = os.path.join(folder, os.path.basename(path))
+        subprocess.run([exe, os.path.join(HERE, driver), candidate], check=True, env=env)
+        data = _read_reference(candidate, code)
+        os.replace(candidate, path)
+        return data
+
+
 def fenicsx_reference():
     """The FEniCSx solution of the same benchmark, as a plain dictionary.
 
@@ -216,24 +245,23 @@ def fenicsx_reference():
     """
     path = os.path.join(HERE, "fenicsx_reference.json")
     exe = os.environ.get("JAXIGA_FENICSX_PYTHON")
-    if exe and os.path.exists(exe):
+    if exe and not os.path.exists(exe):
+        raise RuntimeError(f"JAXIGA_FENICSX_PYTHON does not exist: {exe}")
+    if exe:
         env = dict(os.environ)
         extra = os.environ.get("JAXIGA_FENICSX_DYLD_LIBRARY_PATH")
         if extra:
             env["DYLD_LIBRARY_PATH"] = extra
         print("    running reference_fenicsx.py under", exe)
-        subprocess.run([exe, os.path.join(HERE, "reference_fenicsx.py"), path],
-                       check=True, env=env)
+        return _regenerate_reference(path, "FEniCSx", exe, "reference_fenicsx.py", env)
     elif not os.path.exists(path):
         raise RuntimeError(
             "no FEniCSx reference: set JAXIGA_FENICSX_PYTHON to a DOLFINx "
             f"interpreter, or restore {path}"
         )
-    with open(path) as fh:
-        data = json.load(fh)
-    if not exe:
-        print(f"    using cached {os.path.basename(path)} "
-              f"(dolfinx {data['versions']['dolfinx']})")
+    data = _read_reference(path, "FEniCSx")
+    print(f"    using cached {os.path.basename(path)} "
+          f"(dolfinx {data['versions']['dolfinx']})")
     return data
 
 
@@ -245,23 +273,16 @@ def jaxfem_reference():
         raise RuntimeError(f"JAXIGA_JAXFEM_PYTHON does not exist: {exe}")
     if exe:
         print("    running reference_jaxfem.py under", exe)
-        subprocess.run(
-            [exe, os.path.join(HERE, "reference_jaxfem.py"), path], check=True
-        )
+        return _regenerate_reference(path, "JAX-FEM", exe, "reference_jaxfem.py")
     elif not os.path.exists(path):
         raise RuntimeError(
             "no JAX-FEM reference: create paper/jaxfem-environment.yml and set "
             f"JAXIGA_JAXFEM_PYTHON, or restore {path}"
         )
-    with open(path) as fh:
-        data = json.load(fh)
-    if not exe:
-        versions = data["versions"]
-        print(
-            f"    using cached {os.path.basename(path)} "
-            f"(jax-fem {versions['jax_fem']}, commit "
-            f"{versions['jax_fem_commit'][:8]})"
-        )
+    data = _read_reference(path, "JAX-FEM")
+    versions = data["versions"]
+    print(f"    using cached {os.path.basename(path)} "
+          f"(jax-fem {versions['jax_fem']}, commit {versions['jax_fem_commit'][:8]})")
     return data
 
 
@@ -286,10 +307,12 @@ def machine_timings():
             with open(dst) as fh:
                 out[backend] = json.load(fh)
             os.remove(dst)
+        validate_machine(out)
         with open(path, "w") as fh:
             json.dump(out, fh, indent=2)
     with open(path) as fh:
         data = json.load(fh)
+    validate_machine(data)
     for backend, run in data.items():
         print(f"    {backend}: {run['versions']['device_name']}, "
               f"{len(run['runs'])} levels to {run['runs'][-1]['dofs']} dofs")
@@ -370,6 +393,8 @@ def plate_with_hole():
     RESULTS["backend_error_drift"] = drift
 
     _plate_work_precision(ref, jaxfem, machine)
+    from ..matched_solvers_table import main as write_matched_solvers
+    write_matched_solvers()
 
     digits = lambda a, b: -np.log10(abs(a - b) / abs(b) + 1e-17)
     agree = [digits(*r["probe"]) for r in rows if r["probe"]]
@@ -546,10 +571,21 @@ def _default_route_time(row, backend):
     applies the same rule rather than picking a route by hand. Plotting the
     iterative time on a CPU, or below the crossover, would show a curve nobody
     runs.
+
+    The rule is applied to the recorded routes rather than read from the run's
+    own ``default_route``, so that a sweep measured under an older default
+    (the 2026-12-14 sweep used CG on every GPU mesh) is plotted with the
+    current rule: below the crossover the separately measured SuperLU time
+    (``time_direct``), above it the measured default, which is CG (``time``).
+    For the 2026-12-15 sweep the two agree. The crossover is compared with the
+    number of free unknowns, as in :func:`default_linear`.
     """
     from jaxiga.methods.galerkin import CG_CROSSOVER
 
-    if backend != "cpu" and row["dofs"] >= CG_CROSSOVER:
+    free = row.get("free_dofs", row["dofs"])
+    if backend != "cpu" and free >= CG_CROSSOVER:
+        if row.get("default_route", "cg") != "cg":
+            raise RuntimeError("expected the measured default above the crossover to be CG")
         return row["time"]
     return row["time_direct"]
 
@@ -559,9 +595,11 @@ def _plate_work_precision(ref, jaxfem, machine):
 
     A work-precision diagram rather than a table: the codes discretise
     differently, so degrees of freedom are not comparable between them, but
-    time to a given accuracy is. All three run on the one machine, the two JAX
-    codes on its accelerator and FEniCSx on a CPU core of it, since DOLFINx has
-    no accelerator path to give it.
+    time to a given accuracy is. All three run on the one machine, each with its
+    default solver: the two JAX codes on its GPU and FEniCSx (MUMPS) on its CPU.
+    The same-solver comparison is in ``matched_solvers_table.py``. A CG solve
+    of the DOLFINx matrix on the GPU through PETSc is measured separately
+    (``petsc_gpu_solve.py``) but not used in the paper.
     """
     width, k = 6.4, 1.0
     # Sized to the 390 pt text width so the figure is included close to 1:1.

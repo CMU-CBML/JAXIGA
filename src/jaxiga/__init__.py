@@ -63,7 +63,7 @@ from jaxiga.methods._common import PointField
 from jaxiga.post.estimators import adapt, residual_indicator
 from jaxiga.space.transfer import ParentMap, carry_points, parent_map, project
 from jaxiga.post.norms import errornorm, integrate, norm
-from jaxiga.post.solution import Solution, locate_points
+from jaxiga.post.solution import Solution, external_work, locate_points
 from jaxiga.solvers.linear import LinearOptions
 
 __all__ = [
@@ -136,6 +136,7 @@ __all__ = [
     "carry_points",
     # post
     "Solution",
+    "external_work",
     "locate_points",
     "errornorm",
     "norm",

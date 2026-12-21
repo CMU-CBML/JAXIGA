@@ -5,10 +5,13 @@ runnable module per study. Each file contains the problem setup, solver calls,
 checks and figure/table generation. Shared output and plotting utilities are in
 the files whose names start with `_`.
 
-Install JAXIGA and Matplotlib from the repository root:
+Install JAXIGA and Matplotlib from the repository root. The full set of
+examples also uses Gmsh, VTK output and PyVista.
 
 ```bash
 python -m pip install -e . matplotlib
+# Include the optional dependencies for the full driver
+python -m pip install -e '.[post,plot,gmsh]'
 ```
 
 Run a single example from the repository root:
@@ -17,7 +20,7 @@ Run a single example from the repository root:
 python -m paper.experiments.method_comparison
 ```
 
-The existing driver can also select an example, or run every study:
+The driver can select a single example or run all 18 registered modules.
 
 ```bash
 python paper/generate_results.py --list
@@ -67,12 +70,43 @@ Importing an example does not execute its study.
 | [`phase_field`](experiments/phase_field.py) | Brittle fracture in a notched plate under tension |
 | [`adaptive_fracture`](experiments/adaptive_fracture.py) | Crack-following refinement compared with predefined meshes |
 | [`fracture_3d`](experiments/fracture_3d.py) | A notched 3D specimen and its two-dimensional limits |
+| [`fracture_3d_render`](experiments/fracture_3d_render.py) | 3D views of the notched specimen (needs PyVista; runs `examples/phase_field/adaptive_fracture.py` with VTK output) |
 | [`linear_solver_3d`](experiments/linear_solver_3d.py) | Sparse direct versus conjugate-gradient solvers |
 | [`timings`](experiments/timings.py) | Setup, solve, compilation and differentiation costs |
 
 These modules retain the paper's mesh sizes and parameter sweeps. A full study
 can take substantially longer than the small solve above. Fresh fracture runs
 can take hours on a GPU, and the 3D cases need substantial memory.
+
+The [standalone L-shape example](../examples/adaptive/Poisson2D_LShape_adaptive.py)
+uses `DirichletBC(..., projection="l2")` and 16 adaptive solves at each
+degree. The estimator omits the boundary error. The paper module also
+runs the control-point sampling comparison. On each finest projected
+uniform mesh it integrates the same solution with the default `p + 3`
+Gauss points per direction and again with twelve points. The Darcy
+experiment reports both a domain integral and a separate relative error on
+the 39 × 39 interior grid.
+
+The linear collocation rows in `method_comparison` measure forward errors.
+The JSON records both the equation residual and the stationarity norm.
+On fine meshes the latter can exceed the default tolerance even for a
+small equation residual. Use `implicit_differentiation` for the separate
+adjoint checks, which require converged stationary points.
+
+The [supplementary fracture checks](experiments/fracture_checks.py) run
+separately. The 2D command measures damage decreases during each load
+increment. The 3D command compares the block and the scaled planar limits
+with matching supports at `ell = 1/16`. Use `3d-free` for the minimal pins
+alone. The finer rendered block uses `ell = 1/32` and a refinement buffer
+of `1.5 * ell`. The coarser comparisons use `ell` as the buffer.
+
+```bash
+python -m paper.experiments.fracture_checks 2d
+python -m paper.experiments.fracture_checks 3d
+```
+
+The manuscript and the MNIST inverse experiment are maintained outside
+this driver. The repository does not include the MNIST scripts or raw runs.
 
 ## Outputs and cached results
 
@@ -85,37 +119,89 @@ directory:
   summaries are ignored by Git.
 - `results_summary.json` and `tables/provenance.tex`: written only by a complete
   run of `generate_results.py`.
-- `figdata/*.json` and `figdata/*.npz`: locally generated simulation results and plotting
-  arrays. No saved results are bundled; the first run computes them. Later
+- `figdata/*.json` and `figdata/*.npz` hold locally generated simulation results
+  and plotting arrays. The first run computes them. Later
   runs reuse them unless `JAXIGA_RECOMPUTE_FIGURES=1` is set.
 
-Individual examples regenerate their own tables and figures, but leave the
-complete paper summary and its provenance table intact. To recompute a fracture
-study rather than use its cached data:
+Individual examples regenerate their own tables and figures. The complete
+summary keeps the provenance and data of the last full run, so individual
+results can be newer. Use the per-example JSON when checking a rerun.
+The manuscript figures use a one-point crop margin, as in
+`pdfcrop --margins 1 input.pdf output.pdf`.
+To recompute a fracture study, set the following environment variable.
 
 ```bash
 JAXIGA_RECOMPUTE_FIGURES=1 python -m paper.experiments.adaptive_fracture
 ```
 
-The plate-with-hole comparison requires FEniCSx and JAX-FEM results in
-`fenicsx_reference.json` and `jaxfem_reference.json`. Generate these using
-`reference_fenicsx.py` and `reference_jaxfem.py` in their separate environments,
-or set `JAXIGA_FENICSX_PYTHON` and `JAXIGA_JAXFEM_PYTHON` when running the study.
-See the [repository README](../README.md#testing) for the reference environments.
-`reference_machine.py` generates the CPU/GPU timing results automatically when
-`machine_timings.json` is absent; this full comparison requires a CUDA GPU.
-Set `JAXIGA_REMEASURE_MACHINE=1` to repeat the measurements.
-The remaining studies can run independently through their individual modules.
-The manuscript, saved benchmark results and generated figures are excluded.
+For the imported plate and connecting rod use
+`python -m paper.experiments.imported_geometry`. A fresh solve needs the
+`gmsh` extra. On macOS use `OMP_NUM_THREADS=1`. The standalone examples
+also export VTK for ParaView.
 
-The imported-geometry figure replaces the cube solution illustration in the
-manuscript; the Poisson convergence study remains. Replot it with
-`python -m paper.experiments.imported_geometry`. Its locally generated `figdata` records
-include plotting arrays, geometry/solver settings and environment provenance.
-Use `JAXIGA_RECOMPUTE_FIGURES=1` to regenerate them (requires the `gmsh` extra;
-on macOS, use `OMP_NUM_THREADS=1`). Without cached data, the first run computes the solution and requires the
-`gmsh` extra. The figure uses only quad/hex analysis cells.
-The standalone library examples additionally export VTK for ParaView.
+## Plate benchmark
 
-The older paper drivers can still import helpers from `generate_results`.
-For new code, import them directly from the relevant experiment module.
+Run these commands from the repository root. The first needs only the Python
+standard library. The second runs the JAXIGA plate study and uses the
+supplied sweeps to draw the work–precision plot and write the table.
+
+```bash
+python paper/matched_solvers_table.py
+python -m paper.experiments.plate_with_hole
+```
+
+| Input under `paper/` | Measurement |
+|---|---|
+| `machine_timings.json` | JAXIGA on EPYC 7J13 and A100, 18 meshes per backend, five timed repetitions per route |
+| `fenicsx_reference.json` | FEniCSx on CPU with MUMPS analysis reuse, including the fine probe solution |
+| `jaxfem_reference.json` | JAX-FEM on GPU with Jacobi-preconditioned BiCGSTAB |
+| `results/solver_matched_epyc/fenicsx_*_fresh.json` | CPU SuperLU and Jacobi CG, plus a separate MUMPS run with fresh analysis |
+| `results/solver_matched_epyc/jaxfem_*.json` | CPU SuperLU and Jacobi CG on CPU and GPU |
+| `plate_gauge_check.json` | Effect of removing rigid motions from the displacement error |
+
+Each cell gives the fastest median among meshes with relative displacement
+error strictly below the target. A dash means no mesh reached that target.
+The requested CG tolerance is distinct from the recomputed residual. The
+archived JAX-FEM CG sweeps omit those residuals. The archived JAXIGA sweeps
+store one error per mesh and the difference between solutions. New runs
+record the JAX-FEM CG residuals and JAXIGA errors for each solver route.
+
+### Repeating the measurements
+
+Use a separate working copy for new timings. Repeat all sweeps on the same
+machine before comparing them. The archived plate runs used JAX 0.12.1.
+The repository's CPU development lock file pins JAX 0.11.1. The
+[JAX-FEM environment](jaxfem-environment.yml) pins its own dependencies
+and JAX-FEM revision. FEniCSx needs a separate DOLFINx interpreter with
+PETSc, MUMPS and SuperLU.
+
+For a quick CPU check, write to temporary files so the full sweeps stay intact.
+
+```bash
+mamba env create -f paper/jaxfem-environment.yml
+python paper/reference_machine.py /tmp/jaxiga-cpu.json --backend cpu --max-refine 1
+JAX_PLATFORMS=cpu JAXFEM_LINEAR=cg conda run -n jaxfem-benchmark \
+  python paper/reference_jaxfem.py /tmp/jaxfem-cpu.json --quick
+```
+
+For the complete sweeps, set `JAXIGA_FENICSX_PYTHON` and
+`JAXIGA_JAXFEM_PYTHON` to the two Python executables. The last command
+regenerates both default references and the JAXIGA CPU and GPU sweeps.
+It requires a CUDA GPU and a CUDA-enabled JAX installation in both JAX
+environments. Leave the two interpreter variables unset to reuse the
+supplied references.
+
+```bash
+out=paper/results/solver_matched_epyc
+for solver in superlu cg mumps; do
+  FENICSX_SOLVER="$solver" FENICSX_FACTOR=fresh FENICSX_REFERENCE=0 \
+    "$JAXIGA_FENICSX_PYTHON" paper/reference_fenicsx.py "$out/fenicsx_${solver}_fresh.json"
+done
+for solver in superlu cg; do
+  JAX_PLATFORMS=cpu JAXFEM_LINEAR="$solver" "$JAXIGA_JAXFEM_PYTHON" \
+    paper/reference_jaxfem.py "$out/jaxfem_${solver}_cpu.json"
+done
+JAX_PLATFORMS=cuda JAXFEM_LINEAR=cg "$JAXIGA_JAXFEM_PYTHON" \
+  paper/reference_jaxfem.py "$out/jaxfem_cg_gpu.json"
+JAXIGA_REMEASURE_MACHINE=1 python -m paper.experiments.plate_with_hole
+```

@@ -28,6 +28,13 @@ class Solution:
     params: object = None
     problem: object = None
     stats: dict = dataclasses.field(default_factory=dict)
+    # The integration rule the solve used (Gauss points per direction), when
+    # it overrode the problem's own. Postprocessing that re-integrates the
+    # loads, such as external_work, must use the same rule.
+    quadrature: int | None = None
+    # The element chunk size of a chunked solve, kept so that postprocessing
+    # which re-integrates over the interior keeps the same memory limit.
+    chunk: int | None = None
 
     # -- evaluation --------------------------------------------------------
 
@@ -274,3 +281,25 @@ def locate_points(space, x_phys, candidates: int = 12, steps: int = 20):
         elems[i], ref0[i] = best[0], best[1]
 
     return elems, ref0
+
+
+def external_work(sol):
+    """Work of the prescribed source and Neumann loads on a solution.
+
+    For fixed loads and homogeneous Dirichlet data this is the compliance
+    :math:`\\mathbf f^{\\top}\\mathbf u` of the discrete solution, the
+    usual objective of structural design. It is evaluated with the quadrature
+    of the solution's (possibly traced) geometry, so ``jax.grad`` with respect
+    to control points includes the geometry dependence of the load vector.
+    Contrast this with ``jnp.sum(sol.u ** 2)``, the squared coefficient norm,
+    which depends on the basis and is not a physical quantity.
+    """
+    from jaxiga.methods._common import build_context
+    from jaxiga.methods._common import external_work as _work
+
+    # The rule and chunking of the solve, not the problem's defaults: with a
+    # solve-level quadrature, the load vector of the solve and the one
+    # integrated here would otherwise differ, and so would the compliance; a
+    # chunked solve is re-integrated chunk by chunk.
+    ctx = build_context(sol.problem, sol.params, sol.quadrature, chunk=sol.chunk)
+    return _work(sol.u, sol.params, ctx)

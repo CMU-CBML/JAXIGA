@@ -192,8 +192,17 @@ cython_debug/
 # Ruff stuff:
 .ruff_cache/
 
-# Summaries from individual paper example runs.
-paper/results/
+# Local study summaries and VTK output. Keep the six measured sweeps used
+# for the matched-solver table and the fresh MUMPS comparison in the text.
+paper/results/*
+!paper/results/solver_matched_epyc/
+paper/results/solver_matched_epyc/*
+!paper/results/solver_matched_epyc/fenicsx_superlu_fresh.json
+!paper/results/solver_matched_epyc/fenicsx_cg_fresh.json
+!paper/results/solver_matched_epyc/fenicsx_mumps_fresh.json
+!paper/results/solver_matched_epyc/jaxfem_superlu_cpu.json
+!paper/results/solver_matched_epyc/jaxfem_cg_cpu.json
+!paper/results/solver_matched_epyc/jaxfem_cg_gpu.json
 
 # PyPI configuration file
 .pypirc
@@ -252,6 +261,7 @@ paper/tables/
 paper/figures/
 paper/figdata/
 paper/results_summary.json
-paper/*reference.json
-paper/machine_timings*.json
+# Retain cross-code references and benchmark timings. Only the JAXIGA
+# per-backend scratch files are removed after the two runs are merged.
+paper/machine_timings_*.json
 examples/**/*.csv

@@ -17,6 +17,7 @@ import numpy as np
 
 import jaxiga as jx
 from jaxiga.solvers.optimize import minimize_lbfgs
+from jaxiga.post.norms import default_error_quadrature
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -68,11 +69,21 @@ def darcy_inverse():
     grid = jnp.asarray([[i/40, j/40] for i in range(1, 40) for j in range(1, 40)])
     k_true = jnp.exp(jax.vmap(log_perm, in_axes=(0, None))(grid, theta_true))
     k_rec = jnp.exp(jax.vmap(log_perm, in_axes=(0, None))(grid, res.x))
-    rel = float(jnp.linalg.norm(k_rec - k_true) / jnp.linalg.norm(k_true))
-    print(f"    initial loss {float(loss(theta0)):.3e} -> {res.value:.3e} "
-          f"in {res.steps} steps ({elapsed:.1f}s); field error {rel:.2e}")
+    # Keep the original point-sample statistic separate from the domain norm.
+    grid_rel = float(jnp.linalg.norm(k_rec - k_true) / jnp.linalg.norm(k_true))
+    quad = default_error_quadrature(V)
+    def true_k(x):
+        return jnp.exp(log_perm(x, theta_true))
 
-    g = np.asarray(grid)
+    def error_sq(x):
+        return (jnp.exp(log_perm(x, res.x)) - true_k(x))**2
+
+    rel_l2 = np.sqrt(jx.integrate(error_sq, V, quad=quad) /
+                     jx.integrate(lambda x: true_k(x)**2, V, quad=quad))
+    print(f"    initial loss {float(loss(theta0)):.3e} -> {res.value:.3e} "
+          f"in {res.steps} steps ({elapsed:.1f}s), relative L2 {rel_l2:.4%}, "
+          f"39x39 grid error {grid_rel:.4%}")
+
     n = 39
     fig, axes = plt.subplots(1, 3, figsize=(9.5, 3.0), layout="constrained")
     kt = np.asarray(k_true).reshape(n, n)
@@ -97,7 +108,10 @@ def darcy_inverse():
     print(f"  wrote {FIGURES}/darcy_inverse.pdf")
 
     RESULTS["darcy"] = {"initial_loss": float(loss(theta0)), "final_loss": res.value,
-                        "steps": res.steps, "field_rel_error": rel, "seconds": elapsed}
+                        "steps": res.steps, "field_rel_error": grid_rel,
+                        "field_rel_error_grid_shape": [n, n],
+                        "field_rel_l2": float(rel_l2), "error_quadrature": quad,
+                        "seconds": elapsed}
 
 
 if __name__ == "__main__":

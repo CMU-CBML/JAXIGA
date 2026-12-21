@@ -290,9 +290,34 @@ def test_dorfler_marks_the_bulk():
     assert list(jx.dorfler_mark(eta, 1.0)) == [0, 1, 2, 3]
 
 
+def test_dorfler_marks_tied_elements_together():
+    """A group of (nearly) equal indicators is never split by the cutoff."""
+    eta = np.array([2.0, 1.0, 1.0 + 1e-13, 1.0 - 1e-13, 0.5])
+    # 4 + 1 already exceeds 0.6 of the total 7.25, so the cutoff falls inside
+    # the group of three near-equal indicators; the whole group is marked
+    assert list(jx.dorfler_mark(eta, 0.6)) == [0, 1, 2, 3]
+    # the order of tied entries does not matter
+    perm = np.array([4, 2, 0, 3, 1])
+    assert sorted(perm[jx.dorfler_mark(eta[perm], 0.6)]) == [0, 1, 2, 3]
+    # with no tolerance, only the element taken last (the largest of the
+    # group) is marked, and the group is split
+    assert list(jx.dorfler_mark(eta, 0.6, tie_rtol=0.0)) == [0, 2]
+    with pytest.raises(ValueError):
+        jx.dorfler_mark(eta, 0.5, tie_rtol=1.0)
+
+
 def test_dorfler_rejects_a_bad_fraction():
     with pytest.raises(ValueError):
         jx.dorfler_mark(np.ones(3), 0.0)
+
+
+def test_dorfler_distinguishes_zero_and_invalid_indicators():
+    assert jx.dorfler_mark(np.zeros(3), 0.5).size == 0
+    for bad in (np.nan, np.inf, -np.inf):
+        with pytest.raises(ValueError, match="finite"):
+            jx.dorfler_mark([1., bad, 2.], 0.5)
+    for scale in (1e-250, 1e250):
+        assert list(jx.dorfler_mark(scale * np.array([1., 2.]), 0.5)) == [1]
 
 
 def test_indicator_is_large_where_the_solution_is_rough():

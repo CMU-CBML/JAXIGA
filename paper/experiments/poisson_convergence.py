@@ -25,8 +25,8 @@ from ._common import ALL, FIGURES, RESULTS, rate, run_example, write_table
 from ._plotting import slice_pointset
 
 
-# Manufactured solution u = prod_i sin(2 pi x_i). The two full periods per
-# direction put several elements per wavelength only after a few refinements,
+# Manufactured solution u = prod_i sin(2 pi x_i). One full period per
+# direction gives only two spans per wavelength on the coarsest 2D and 3D grids,
 # so the coarse levels are genuinely pre-asymptotic and the rate is measured on
 # a resolved mesh rather than read off a curve that was never in doubt.
 KWAVE = 2.0
@@ -118,11 +118,32 @@ def poisson_solution_figure():
     }
 
 
+def error_quadrature_check(refine=5, rules=(None, 1, 2, 3, 12)):
+    """Sensitivity of the relative L2 error to the error quadrature.
+
+    ``None`` is the library default (p + 3 points per direction); an integer
+    ``k`` below 12 means ``p + k`` points, and 12 means 12 points. The assembly
+    rule ``p + 1`` underestimates the Galerkin error, which is small near its
+    own Gauss points.
+    """
+    out = {}
+    for deg in (2, 3, 4):
+        problem, exact = poisson_problem(2, deg, refine)
+        sol = jx.solve(problem, params={"a0": 1.0})
+        row = {}
+        for k in rules:
+            n = None if k is None else (12 if k == 12 else deg + k)
+            row["default" if k is None else str(n)] = jx.errornorm(sol, exact, "L2", quad=n)
+        out[deg] = row
+        print(f"    error quadrature, p={deg}, {2**refine}x{2**refine}: "
+              + ", ".join(f"{k}:{v:.4e}" for k, v in row.items()))
+    RESULTS["error_quadrature_check"] = out
+
+
 def poisson_convergence():
     print("[1] Poisson convergence")
     grid = {1: (2, 3, 4, 5, 6, 7), 2: (1, 2, 3, 4, 5, 6), 3: (1, 2, 3, 4)}
     data = {}
-    rows = []
 
     for dim in (1, 2, 3):
         for deg in (2, 3, 4):
@@ -184,6 +205,7 @@ def poisson_convergence():
     plt.close(fig)
     print(f"  wrote {FIGURES}/poisson_convergence.pdf")
     poisson_solution_figure()
+    error_quadrature_check()
 
     RESULTS["poisson"] = {f"{d}-{p}": data[(d, p)][2][-1] for d in (1, 2, 3) for p in (2, 3, 4)}
 

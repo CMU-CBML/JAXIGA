@@ -4,6 +4,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -118,6 +119,12 @@ def test_cached_example_runs_without_solving(paper, monkeypatch, tmp_path, name,
     assert (tmp_path / filename).read_bytes().startswith(b"%PDF")
     result = json.loads((tmp_path / "results" / f"{name}.json").read_text())
     cached = json.loads((Path(common.FIGDATA) / f"{name}.json").read_text())
+    if name == "fracture_3d":
+        for key in ("plate_stress", "plate_strain"):
+            # Legacy records left the endpoint at unit thickness.
+            curve = cached["curves"][key]["f"]
+            assert result[name][key]["peak_force"] == pytest.approx(max(curve))
+            cached["results"][key]["final_force"] = curve[-1]
     assert result[name] == cached["results"]
 
 
@@ -126,6 +133,7 @@ def test_cli_entry_points(paper, tmp_path):
     for command, expected in (
         ([str(ROOT / "paper/generate_results.py"), "--list"], "poisson_convergence"),
         (["-m", "paper.experiments.method_comparison", "--help"], "usage:"),
+        (["-m", "paper.experiments.fracture_checks", "--help"], "3d-free"),
     ):
         result = subprocess.run(
             [sys.executable, *command], cwd=tmp_path, env=env,
@@ -144,3 +152,97 @@ def test_poisson_setup_solves_and_converges(paper):
         solution = jx.solve(problem, params={"a0": 1.0})
         errors.append(float(jx.errornorm(solution, exact, "L2")))
     assert 0 < errors[1] < errors[0] / 4
+
+
+def test_matched_solvers_from_clean_directory(tmp_path):
+    """No JAX installation, pre-existing tables or other local results needed."""
+    src = ROOT / "paper"
+    for name in ("matched_solvers_table.py", "plate_records.py", "fenicsx_reference.json",
+                 "jaxfem_reference.json", "machine_timings.json"):
+        shutil.copy(src / name, tmp_path)
+    matched = Path("results/solver_matched_epyc")
+    (tmp_path / matched).mkdir(parents=True)
+    for name in ("fenicsx_superlu_fresh", "fenicsx_cg_fresh", "fenicsx_mumps_fresh",
+                 "jaxfem_superlu_cpu", "jaxfem_cg_cpu", "jaxfem_cg_gpu"):
+        shutil.copy(src / matched / (name + ".json"), tmp_path / matched)
+    cmd = [sys.executable, "-S", str(tmp_path / "matched_solvers_table.py")]
+    subprocess.run(cmd, check=True)
+    table = tmp_path / "tables/matched_solvers.tex"
+    assert "SuperLU, CPU & FEniCSx & 0.44 & 0.56 & 4.56 & ---" in table.read_text()
+    assert "CG, GPU & JAX-FEM & 0.60 & --- & --- & ---" in table.read_text()
+    assert "& JAXIGA & 0.40 & 0.46 & 0.61 & 1.10" in table.read_text()
+
+    # A new sweep can have a different CG error. The CG row must use it.
+    path = tmp_path / "machine_timings.json"
+    data = json.loads(path.read_text())
+    for row in data["gpu"]["runs"]:
+        row["l2_cg"] = 1e-4
+    path.write_text(json.dumps(data))
+    subprocess.run(cmd, check=True)
+    assert "& JAXIGA & --- & --- & --- & ---" in table.read_text()
+
+
+def test_reference_protocols_reject_substitutions(paper, monkeypatch, tmp_path):
+    from paper.experiments import plate_with_hole as plate
+    from paper.plate_records import validate_reference, validate_machine
+
+    src = ROOT / "paper"
+    monkeypatch.delenv("JAXIGA_JAXFEM_PYTHON", raising=False)
+    monkeypatch.setattr(plate, "HERE", str(tmp_path))
+    shutil.copy(src / "results/solver_matched_epyc/jaxfem_cg_cpu.json",
+                tmp_path / "jaxfem_reference.json")
+    with pytest.raises(ValueError, match="found cg on cpu"):
+        plate.jaxfem_reference()
+
+    # An unexpected backend during regeneration must leave the archive intact.
+    archived = src / "jaxfem_reference.json"
+    original = tmp_path / archived.name
+    shutil.copy(archived, original)
+    monkeypatch.setenv("JAXIGA_JAXFEM_PYTHON", sys.executable)
+
+    def wrong_run(command, **kwargs):
+        shutil.copy(src / "results/solver_matched_epyc/jaxfem_cg_cpu.json", command[-1])
+
+    monkeypatch.setattr(plate.subprocess, "run", wrong_run)
+    with pytest.raises(ValueError, match="found cg on cpu"):
+        plate.jaxfem_reference()
+    assert original.read_bytes() == archived.read_bytes()
+
+    fx = json.loads((src / "fenicsx_reference.json").read_text())
+    fx["runs"][0]["pins"] = "three"
+    with pytest.raises(ValueError, match="pins"):
+        validate_reference(fx, "FEniCSx", "mumps", factor="reuse")
+    data = json.loads((src / "machine_timings.json").read_text())
+    data["cpu"]["runs"][0]["time_cg_runs"].pop()
+    with pytest.raises(ValueError, match="five"):
+        validate_machine(data)
+    data["cpu"]["runs"].pop()
+    with pytest.raises(ValueError, match="incomplete"):
+        validate_machine(data)
+
+
+def test_cache_reader_can_reuse_fresh_block_during_recompute(paper, monkeypatch, tmp_path):
+    from paper.experiments import _common
+
+    monkeypatch.setattr(_common, "FIGDATA", str(tmp_path))
+    monkeypatch.setenv("JAXIGA_RECOMPUTE_FIGURES", "1")
+    paper.figure_data("fracture_3d", lambda: ({"steps": 57}, {"mesh": [1, 2]}))
+    record, arrays = paper.figure_data("fracture_3d", None)
+    assert record["steps"] == 57 and arrays["mesh"].tolist() == [1, 2]
+
+
+def test_planar_force_units_on_legacy_cache(paper, monkeypatch):
+    """The cached curve already accounts for the 0.2 mm thickness."""
+    block = importlib.import_module("paper.experiments.fracture_3d")
+    record = {
+        "curves": {"plate_stress": {"f": [10., 0.5]}, "plate_strain": {"f": [12., 0.6]}},
+        "results": {"plate_stress": {"final_force": 2.5}, "plate_strain": {"final_force": 3.},
+                    "brackets": True},
+    }
+    monkeypatch.setattr(block, "figure_data", lambda *args: (record, {}))
+    monkeypatch.setattr(block, "_damage_slice", lambda arrays: (arrays, "1/16"))
+    monkeypatch.setattr(block, "_cube3d_figure", lambda *args: None)
+    for _ in range(2):
+        block.fracture_3d()
+        assert paper.RESULTS["fracture_3d"]["plate_stress"]["final_force"] == 0.5
+        assert paper.RESULTS["fracture_3d"]["plate_strain"]["final_force"] == 0.6

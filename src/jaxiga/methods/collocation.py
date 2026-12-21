@@ -123,7 +123,6 @@ def strong_residual_autodiff(problem, field_fn, ref, params):
 def _make_field_fn_from_extraction(space, C, cpts_local, wgts_local, u_local):
     """Field, position and geometry Jacobian as functions of the reference point."""
     degree = space.degree
-    dim = space.dim
 
     def rational(ref):
         M = (C @ tensor_bernstein_jnp(ref, degree)) * wgts_local
@@ -336,6 +335,8 @@ def solve_collocation(
     if system not in {"least_squares", "square"}:
         raise ValueError("system must be 'least_squares' or 'square'")
     linear = linear or LinearOptions()
+    if linear.matrix_free:
+        raise ValueError("collocation forms dense normal equations and does not support matrix_free")
     ctx = build_context(problem, params)
     blocks = build_blocks(problem, params, ctx, block_scales)
     layout, n_eq = _rows_and_columns(problem, blocks, ctx)
@@ -425,13 +426,19 @@ def solve_collocation(
             (u_free, jnp.linalg.norm(normal_residual(u_free)), jnp.asarray(0)),
         )
 
+    # Stationarity of the Gauss-Newton iterate, before any correction. The
+    # implicit correction is an exact-Hessian Newton step from a converged
+    # iterate, so it moves the coefficients only at the level of rounding; the
+    # norm after it can nevertheless exceed the iterate's when ``tol`` is set
+    # near the rounding floor of ``J^T F``. Both values are reported.
+    iteration_norm = jnp.linalg.norm(normal_residual(u_free))
+    iteration_converged = jnp.isfinite(iteration_norm) & (iteration_norm <= tol)
     if implicit:
-        norm = jnp.linalg.norm(normal_residual(u_free))
         u_free = implicit_correction(
-            u_free, normal_residual, normal_solve,
-            converged=jnp.isfinite(norm) & (norm <= tol),
+            u_free, normal_residual, normal_solve, converged=iteration_converged,
         )
 
+    # Diagnostics describe the state returned to the caller.
     norm = jnp.linalg.norm(normal_residual(u_free))
     converged = jnp.isfinite(norm) & (norm <= tol)
     warn_if_failed("collocation stationarity", converged, norm)
@@ -444,6 +451,9 @@ def solve_collocation(
         "n_free": n_free,
         "residual": jnp.linalg.norm(residual_vector(u_free)),
         "grad_norm": norm,
+        "iteration_grad_norm": iteration_norm,
+        "iteration_converged": iteration_converged,
+        "implicit_correction": jnp.logical_and(bool(implicit), iteration_converged),
         "converged": converged,
         "finite": jnp.isfinite(norm),
         "steps": steps,

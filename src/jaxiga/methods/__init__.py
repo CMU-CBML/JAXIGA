@@ -25,9 +25,9 @@ def solve(
     params : pytree
         Passed unchanged to every kernel; anything inside it is differentiable.
     linear : LinearOptions
-        Options for the linear solves. Used by the Galerkin tangent solves, by
-        the collocation normal equations, and -- for every method -- by the
-        adjoint solve that implicit differentiation performs.
+        Options for Galerkin tangent solves, the energy minimizer's implicit
+        correction, collocation normal equations and the corresponding adjoints.
+        Matrix-free iterative solves are available for Galerkin and energy.
     initial_guess : array, optional
         Starting vector on the free degrees of freedom for Newton, energy
         minimization or collocation.
@@ -61,7 +61,10 @@ def solve(
             problem, params, linear=linear, initial_guess=initial_guess, **method_opts
         )
 
-    return Solution(space=problem.space, u=u, params=params, problem=problem, stats=stats)
+    return Solution(
+        space=problem.space, u=u, params=params, problem=problem, stats=stats,
+        quadrature=method_opts.get("quadrature"), chunk=method_opts.get("chunk"),
+    )
 
 
 __all__ = ["solve", "LinearOptions"]

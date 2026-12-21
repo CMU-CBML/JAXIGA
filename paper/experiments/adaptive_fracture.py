@@ -92,8 +92,8 @@ def adaptive_fracture():
     _adaptive_fracture_figure(record, arrays)
 
 def _adaptive_fracture_figure(record, arrays):
-    """Adaptive against pre-laid meshes, the element count each carries, and
-    the final damage field with the mesh that resolved it."""
+    """Adaptive against pre-laid meshes (with the element counts in the legends),
+    and the final damage field with the mesh that resolved it."""
     info_of = {k: dict(v, label=v["label"].replace("160^2", r"$160^2$"))
                if isinstance(v, dict) and "label" in v else v
                for k, v in record["results"].items()}
@@ -104,12 +104,12 @@ def _adaptive_fracture_figure(record, arrays):
         return (info_of[key], np.asarray(c["u"]), np.asarray(c["f"]),
                 np.asarray(c["elems"]))
 
-    fig, axes = plt.subplots(2, 3, figsize=(10.4, 6.6))
+    fig, axes = plt.subplots(2, 2, figsize=(7.6, 6.9))
     panels = [
         (0, "tension_band", "tension_adaptive", "tab:blue",
-         "tension: the band can be laid out by hand"),
+         "tension"),
         (1, "shear_uniform", "shear_adaptive", "tab:red",
-         "shear: it cannot"),
+         "shear"),
     ]
     for i, ref, adp, colour, title in panels:
         ax = axes[0, i]
@@ -126,55 +126,32 @@ def _adaptive_fracture_figure(record, arrays):
         # below the axes, so that the box cannot cover the curves
         ax.legend(fontsize=8, loc="upper center", frameon=False,
                   bbox_to_anchor=(0.5, -0.17))
-        # Above the rising branch, the one region neither response crosses:
-        # the shear curve drops almost vertically through the lower right.
-        inset = ax.inset_axes([0.13, 0.66, 0.29, 0.25])
-        n = min(len(fr), len(fa))
-        inset.plot(ua[:n] * 1e3, np.abs(fa[:n] - fr[:n]) / fr.max() * 100,
-                   lw=0.8, color=colour)
-        inset.set_title("difference [% of peak]", fontsize=7.5, pad=2)
-        inset.tick_params(labelsize=7)
-        inset.grid(alpha=0.3)
-
-    for key, colour, style in [("tension_adaptive", "tab:blue", "-"),
-                               ("shear_adaptive", "tab:red", "-")]:
-        info, _, _, elems = curve(key)
-        axes[0, 2].plot(np.arange(len(elems)), elems, style, lw=1.3, color=colour,
-                        label=info["label"])
-    for key, colour, style in [("tension_band", "tab:blue", "--"),
-                               ("shear_uniform", "tab:red", ":")]:
-        axes[0, 2].axhline(info_of[key]["elems_end"], color=colour, ls=style, lw=1.1,
-                           alpha=0.7, label=info_of[key]["label"])
-    axes[0, 2].set_yscale("log")
-    axes[0, 2].set_xlabel("load increment")
-    axes[0, 2].set_ylabel("elements")
-    axes[0, 2].set_title("elements the solver carries", fontsize=9.5)
-    axes[0, 2].grid(alpha=0.3, which="both")
-    axes[0, 2].legend(fontsize=8, ncol=2, loc="upper center", frameon=False,
-                      bbox_to_anchor=(0.5, -0.17), columnspacing=1.0,
-                      handlelength=1.6)
 
     # Bottom row: the crack the adaptive run actually found, and the mesh that
-    # followed it there. The third slot is unused -- the top row has three
-    # cases, the bottom only two adaptive runs to show.
-    sc = None
+    # followed it there.
+    scs = []
     for j, key, colour in [(0, "tension_adaptive", "tab:blue"),
                            (1, "shear_adaptive", "tab:red")]:
         info = info_of[key]
         panel = {n: arrays[f"{key}__{n}"]
                  for n in ("x", "dmg", "mesh", "n_elems", "n_samp")}
         sc = _crack_panel(axes[1, j], panel)
+        scs.append(sc)
         axes[1, j].set_title(
             f"{info['label']}: damage + mesh ({info['elems_end']:,} el.)",
-            fontsize=9.5, color=colour)
+            fontsize=9.5)
         axes[1, j].set_xlabel("$x$")
         axes[1, j].set_ylabel("$y$")
-    axes[1, 2].axis("off")
-    fig.colorbar(sc, ax=axes[1, 2], fraction=0.6, label=r"damage $\phi$")
-
     for ax in axes.flat:
         ax.tick_params(labelsize=8)
-    fig.tight_layout()
+    fig.tight_layout(w_pad=4.0)
+    # One colour bar just right of each damage panel, in the panel's axes
+    # coordinates, so that both panels keep the same size.
+    for ax, sc in zip(axes[1], scs):
+        cax = ax.inset_axes([1.04, 0.0, 0.045, 1.0])
+        fig.colorbar(sc, cax=cax, label=r"damage $\phi$")
+        cax.tick_params(labelsize=8)
+
     fig.savefig(os.path.join(FIGURES, "adaptive_fracture.pdf"))
     plt.close(fig)
     print(f"  wrote {FIGURES}/adaptive_fracture.pdf")

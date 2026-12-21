@@ -61,8 +61,7 @@ def _run_fracture(case, base, levels, *, band=None, adaptive=True, dilate=1.0,
     wraps arrays already computed for the reaction. Only the last step's
     objects are kept alive; earlier ones are collected as the loop proceeds.
     """
-    from jaxiga.solvers.phase_field import (Adaptivity, Fracture, Material,
-                                            StaggeredSolver)
+    from jaxiga.solvers.phase_field import Adaptivity, Fracture, StaggeredSolver
 
     V, crack, counts = _fracture_mesh(case, base, levels, band=band)
     solver = StaggeredSolver(
@@ -90,6 +89,8 @@ def _run_fracture(case, base, levels, *, band=None, adaptive=True, dilate=1.0,
     remeshes = solver.remeshes
     sweeps = solver.stats["sweeps"]
     remesh_seconds = solver.stats["remesh"]
+    damage_decrease = solver.stats["max_damage_decrease"]
+    damage_decrease_remeshed = solver.stats["max_damage_decrease_remeshed"]
 
     # Every remesh compiles five kernels at shapes never seen again, and XLA
     # folds the basis arrays into each as constants. Across several cases in one
@@ -108,7 +109,11 @@ def _run_fracture(case, base, levels, *, band=None, adaptive=True, dilate=1.0,
            "elems_start": int(elems[0]), "elems_end": int(elems[-1]),
            "dofs_end": n_dofs_end, "remeshes": remeshes,
            "sweeps": sweeps, "remesh_seconds": remesh_seconds,
-           "seconds": elapsed, "l_over_h": case["ell"] / h}
+           "seconds": elapsed, "l_over_h": case["ell"] / h,
+           "max_damage_decrease": damage_decrease,
+           "max_damage_decrease_remeshed": damage_decrease_remeshed,
+           "residual_stiffness": case["material"].k,
+           "staggered_tol": 1e-4, "dilate": dilate if adaptive else None}
     if capture_final:
         out["final_space_d"] = final_space_d
         out["final_sol_d"] = final_sol_d
@@ -176,10 +181,10 @@ def _crack_panel(ax, data):
     x = data["x"]
     tri = element_triangulation(int(data["n_elems"]), int(data["n_samp"]))
     triang = matplotlib.tri.Triangulation(x[:, 0], x[:, 1], tri)
-    sc = ax.tripcolor(triang, data["dmg"], shading="gouraud", cmap="inferno",
+    sc = ax.tripcolor(triang, data["dmg"], shading="gouraud", cmap="viridis",
                       vmin=0.0, vmax=1.0)
-    ax.add_collection(LineCollection(list(data["mesh"]), lw=0.15,
-                                     colors="tab:cyan", alpha=0.5))
+    ax.add_collection(LineCollection(list(data["mesh"]), lw=0.12,
+                                     colors="white", alpha=0.45))
     ax.set_aspect("equal")
     ax.set_xlim(-0.02, 1.02)
     ax.set_ylim(-0.02, 1.02)

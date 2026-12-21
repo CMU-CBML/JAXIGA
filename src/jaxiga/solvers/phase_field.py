@@ -657,7 +657,15 @@ class StaggeredSolver:
         self.remeshes = 0
         # Where the wall clock went. A run that spends more time rebuilding
         # meshes than solving on them wants a larger `dilate`, not a finer one.
-        self.stats = {"remesh": 0.0, "rebuild": 0.0, "transfer": 0.0, "sweeps": 0}
+        self.stats = {"remesh": 0.0, "rebuild": 0.0, "transfer": 0.0, "sweeps": 0,
+                      # Irreversibility diagnostics: the largest decrease of the
+                      # damage at the quadrature points over one load increment,
+                      # relative to the field at the start of the increment
+                      # (transferred to the new mesh when the mesh changes), over
+                      # all increments and over increments with a mesh change.
+                      "max_damage_decrease": 0.0,
+                      "max_damage_decrease_remeshed": 0.0}
+        self._phi_start_dofs = None
         # Linear-solver counters live on the per-mesh solver objects, which are
         # thrown away at each remesh, so they are folded in here as meshes
         # retire. Reading them off the final mesh would report only the solves
@@ -766,6 +774,12 @@ class StaggeredSolver:
         self.phi = jnp.clip(
             Solution(new.Vd, self.phi_dofs).at(basis=new.basis)[..., 0], 0.0, 1.0
         )
+        # the start-of-increment damage, carried along for the diagnostic
+        if self._phi_start_dofs is not None:
+            start = Solution(old.Vd, self._phi_start_dofs).at(
+                basis=coarse_basis_at(old.Vd, pmap, ps_new)
+            )[..., 0]
+            self._phi_start_dofs = project(start, new.Vd, new.basis)
 
         # History: point data, carried from the nearest parent point, then
         # re-seeded so the initial crack stays sharp as the mesh sharpens.
@@ -844,6 +858,7 @@ class StaggeredSolver:
             t0 = time.perf_counter()
             prev, sweeps, remeshed, remesh_here = None, 0, False, 0
             sol_u = None
+            self._phi_start_dofs = self.phi_dofs
 
             while True:
                 sol_u, prev, res = self._sweep(load, prev)
@@ -862,6 +877,15 @@ class StaggeredSolver:
                     continue  # the mesh changed; this step is not converged
                 if res < self.tol or sweeps >= self.max_sweeps:
                     break
+
+            start = jnp.clip(Solution(self.mesh.Vd, self._phi_start_dofs).at(
+                basis=self.mesh.basis)[..., 0], 0.0, 1.0)
+            decrease = float(jnp.max(start - self.phi))
+            self.stats["max_damage_decrease"] = max(self.stats["max_damage_decrease"], decrease)
+            if remeshed:
+                self.stats["max_damage_decrease_remeshed"] = max(
+                    self.stats["max_damage_decrease_remeshed"], decrease)
+            self._phi_start_dofs = None
 
             converged = bool(np.isfinite(res) and res < self.tol)
             if not converged:

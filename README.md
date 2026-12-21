@@ -125,6 +125,11 @@ at a root (`r=0`, `grad(Pi)=0`, or `J.T @ F=0`). They pay one extra forward
 tangent solve for the correction and one adjoint solve. Collocation uses the
 exact stationarity Hessian `J.T @ J + sum(F_i * Hessian(F_i))`, not just the
 Gauss-Newton approximation. Closed-over geometry data remain differentiable.
+For a positive-definite tangent, `LinearOptions(method="cg", matrix_free=True)`
+applies the energy correction and its adjoint by Jacobian-vector products.
+Collocation forms dense systems and rejects this option. Use
+`jx.external_work(sol)` for the compliance of a linear problem on the
+current geometry, including the geometry dependence of its loads.
 
 Check `sol.stats["converged"]` and residual diagnostics before using a result.
 Failed iterative roots are returned without the correction and do not carry
@@ -180,6 +185,14 @@ changes array shapes, so the loop is ordinary Python and `jax.grad` does not
 flow across cycles — but every adapted space differentiates exactly as a
 tensor-product one does.
 
+**Migration note (H¹ norms).** `jx.errornorm(sol, exact, "H1", ...)` now
+returns the full H¹ norm (values and gradients); it formerly returned the
+gradient seminorm, which is now `"H1_semi"`. Correspondingly, `adapt`
+records the gradient error under `history[i]["H1_semi"]`. The former key
+`history[i]["H1"]` (also `.get("H1")` and `"H1" in history[i]`) still
+finds the same seminorm value, with a `DeprecationWarning` on lookup; it is
+not listed by `keys()` and will be removed in a later release.
+
 ## Beyond the basics
 
 | Capability | API |
@@ -233,10 +246,9 @@ torn.
 
 ## Paper examples
 
-The paper's studies are available as separate runnable modules in
-[`paper/experiments/`](paper/experiments/). Start with the Poisson setup and
-method comparison; the [paper example guide](paper/README.md) lists all 17
-studies, a small first solve, output locations and cache controls.
+The [paper example guide](paper/README.md) lists the 18 studies in the
+driver, a small Poisson solve, supplementary fracture checks and the data
+used to reproduce the plate comparisons.
 
 ```bash
 python -m paper.experiments.method_comparison
@@ -244,9 +256,9 @@ python -m paper.experiments.method_comparison
 python paper/generate_results.py --example darcy_inverse
 ```
 
-Running `python paper/generate_results.py` runs all studies. The manuscript and
-generated outputs are not included in this repository. The plate comparison
-requires separately generated reference results; see the [example guide](paper/README.md).
+Running `python paper/generate_results.py` runs all 18 modules. The manuscript
+is maintained separately. To rebuild the matched-solver table directly from
+the supplied measurements, run `python paper/matched_solvers_table.py`.
 
 ## Testing
 
@@ -257,30 +269,10 @@ pytest
 The suite checks analytical solutions, convergence, geometry invariance,
 SciPy B-spline references, derivative consistency, and solver agreement.
 
-Independent end-to-end verification is also available through FEniCSx.
-`paper/reference_fenicsx.py` solves the plate-with-hole benchmark with Lagrange
-elements on curved triangles, sharing no code with JAXIGA — not even an
-interpreter — and writes `paper/fenicsx_reference.json`. Both codes converge to
-the analytical Kirsch solution. To generate reference results for an independent
-comparison (not bundled in this repository):
-
-```bash
-/path/to/dolfinx/python paper/reference_fenicsx.py paper/fenicsx_reference.json
-```
-
-The computational comparison also includes JAX-FEM on the same curved P2
-triangle meshes. Its exact environment, including the JAX-FEM git revision, is
-created and the reference results generated with:
-
-```bash
-mamba env create -f paper/jaxfem-environment.yml
-conda run -n jaxfem-benchmark \
-  python paper/reference_jaxfem.py paper/jaxfem_reference.json
-```
-
-`paper/generate_results.py` consumes locally generated reference results. Set
-`JAXIGA_JAXFEM_PYTHON=/path/to/jaxfem-benchmark/bin/python` to regenerate it
-as part of the complete paper workflow.
+The plate-with-hole study compares JAXIGA, FEniCSx and JAX-FEM against
+the analytical Kirsch solution. The two independent reference codes use
+curved triangles and run in separate interpreters. See the [plate benchmark
+instructions](paper/README.md#plate-benchmark) to repeat the measurements.
 
 ## Status
 
@@ -293,9 +285,10 @@ Known limits:
 * collocation is tensor-product only — this implementation has no THB point-selection/weighting scheme, and `method="collocation"` raises on a hierarchical space;
 * multipatch coupling is C⁰, so a `KirchhoffPlate` interface behaves as a
   hinge; use a single patch unless that is what you mean;
-* the residual estimator sees the PDE residual but not the error in
-  interpolated Dirichlet data, which can put a floor under an adaptive run
-  with non-constant boundary data (see the L-shape example);
+* the residual estimator omits the boundary approximation error. For
+  nonconstant data the L-shape example uses `DirichletBC(g, where=boundary,
+  projection="l2")` to project onto the spline trace. The default samples
+  the data at control points, which can stall adaptive convergence.
 * `Solution.probe` locates points on the host, so it cannot run inside `jit`
   or `vmap` unless `targets` is precomputed with `jx.locate_points`, and it
   does not scale to thousands of points;

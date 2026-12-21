@@ -28,6 +28,24 @@ os.makedirs(FIGDATA, exist_ok=True)
 SEED = 20260901
 
 
+def _cpu_name():
+    """The CPU model, which ``platform`` does not report on macOS or Linux."""
+    import platform
+    import subprocess
+
+    try:
+        if platform.system() == "Darwin":
+            return subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+        with open("/proc/cpuinfo") as fh:
+            for line in fh:
+                if line.startswith("model name"):
+                    return line.split(":", 1)[1].strip()
+    except Exception:
+        pass
+    return platform.processor() or "unknown"
+
+
 def provenance():
     """Everything needed to interpret a difference in the numbers below.
 
@@ -54,6 +72,7 @@ def provenance():
 
     devices = jax.devices()
     return {
+        "cpu": _cpu_name(),
         "jaxiga": jx.__version__,
         "commit": commit,
         "working_tree_dirty": dirty,
@@ -76,6 +95,9 @@ plt.rcParams.update({
     "legend.fontsize": 8,
     "figure.dpi": 150,
     "savefig.bbox": "tight",
+    # little margin around the tight box, so the figure sits close to its
+    # caption in the paper (the default is 0.1 in)
+    "savefig.pad_inches": 0.02,
 })
 
 ALL = lambda x: jnp.full(x.shape[0], True)
@@ -98,7 +120,9 @@ def figure_data(name, compute):
     record_path = os.path.join(FIGDATA, name + ".json")
     array_path = os.path.join(FIGDATA, name + ".npz")
     stale = not (os.path.exists(record_path) and os.path.exists(array_path))
-    if os.environ.get("JAXIGA_RECOMPUTE_FIGURES") or stale:
+    # A cache-only reader (e.g. the second row of the block figure) must be
+    # able to reuse data just generated in a forced full run.
+    if stale or (compute is not None and os.environ.get("JAXIGA_RECOMPUTE_FIGURES")):
         if compute is None:
             raise RuntimeError(
                 f"no cached figure data for {name!r} and nothing to compute it "
@@ -133,6 +157,42 @@ def rate(errs):
     return [np.nan] + [np.log2(a / b) for a, b in zip(errs, errs[1:])]
 
 
+# The CUDA major version of the benchmark machine's JAX plugin
+# (jax-cuda12-plugin in the archived conda export); the timing records do not
+# store it.
+BENCHMARK_CUDA = "CUDA 12"
+
+# Studies run separately from the complete paper run. Their records are read
+# back here and listed in the provenance table (tables/provenance.tex) only if
+# their environment differs.
+REVISION_RECORDS = ("timings", "method_comparison", "implicit_differentiation",
+                    "fracture_checks")
+
+
+def _revision_record():
+    """The common environment of the revision records, if they agree."""
+    found = []
+    for name in REVISION_RECORDS:
+        path = os.path.join(HERE, "results", name + ".json")
+        if os.path.exists(path):
+            with open(path) as fh:
+                found.append(json.load(fh).get("provenance", {}))
+    # The CPU name is recorded only by newer records; the software and the
+    # platform string must agree across all of them.
+    keys = ("platform", "jax", "numpy", "scipy", "python")
+    if not found:
+        return None
+    first = {k: found[0].get(k) for k in keys}
+    if any({k: f.get(k) for k in keys} != first for f in found[1:]):
+        print("    revision records come from different environments; row omitted")
+        return None
+    cpus = {f["cpu"] for f in found if f.get("cpu")}
+    if len(cpus) > 1:
+        print("    revision records name different CPUs; row omitted")
+        return None
+    return dict(found[0], **({"cpu": cpus.pop()} if cpus else {}))
+
+
 def _write_provenance_table(info):
     """A LaTeX fragment recording the environment the numbers came from."""
     rows = [
@@ -155,9 +215,26 @@ def _write_provenance_table(info):
     if mach:
         # Record benchmark devices separately from the current process backend.
         gpu, cpu = mach["gpu"], mach["cpu"]
+        cores = cpu.get("threads", {}).get("affinity_cpus") or cpu.get("cpu_count")
         rows.append(("Benchmark machine, CPU",
-                     cpu["device_name"].replace("_", "\\_")))
-        rows.append(("\\quad accelerator", f"{gpu['device_name']} (CUDA)"))
+                     cpu["device_name"].replace("_", "\\_")
+                     + (f" ({cores} cores available)" if cores else "")))
+        rows.append(("\\quad GPU", f"{gpu['device_name']} ({BENCHMARK_CUDA})"))
+        rows.append(("\\quad software",
+                     f"JAX {gpu['jax']}, NumPy {gpu['numpy']}, SciPy {gpu['scipy']}, "
+                     f"Python {gpu['python']}"))
+    jf = RESULTS.get("jaxfem_versions")
+    if jf:
+        rows.append(("\\quad JAX-FEM",
+                     f"{jf['jax_fem']} (commit {jf['jax_fem_commit'][:7]}), JAX {jf['jax']}, "
+                     f"basix {jf['basix']}, PETSc {jf['petsc']}"))
+    revision = _revision_record()
+    # Studies run separately are listed only if they ran in another environment.
+    if revision and revision.get("platform") != info["platform"]:
+        rows.append(("Revision runs",
+                     f"{revision.get('cpu', revision['platform']).replace('_', chr(92) + '_')} CPU; "
+                     f"JAX {revision['jax']}, NumPy {revision['numpy']}, "
+                     f"SciPy {revision['scipy']}, Python {revision['python']}"))
     lines = [r"\begin{tabular}{l l}", r"\hline"]
     lines += [f"{k} & {v} \\\\" for k, v in rows]
     lines += [r"\hline", r"\end{tabular}"]
